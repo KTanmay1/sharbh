@@ -36,10 +36,17 @@ fn render_oc_transcript_section(
     card_r: f32,
     chip_r: f32,
     border: srx_icons::theme::Rgba8,
+    cx: &mut Context<'_, SharbhDesktopView>,
 ) -> impl IntoElement {
     const MAX_VISIBLE_OC_NODES: usize = 64;
     let spec = view.shell.active_palette();
     let chrome = spec.chrome();
+    let workspace_root = view
+        .workspace
+        .root
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let filtered = view.oc.filtered_nodes();
     let total = view.oc.nodes.len();
     let header_label = if view.oc.timeline_find.trim().is_empty() {
@@ -90,12 +97,46 @@ fn render_oc_transcript_section(
             .filter(|r| !r.is_empty())
             .map(str::to_owned);
         let tainted = node.tainted;
-        let role_label = match node.role.trim().to_ascii_lowercase().as_str() {
+        let role_lower = node.role.trim().to_ascii_lowercase();
+        let is_assistant = role_lower == "assistant";
+        let is_user = role_lower == "user";
+        let role_label = match role_lower.as_str() {
             "user" => "User".to_owned(),
             "assistant" => "Assistant".to_owned(),
             "system" => "System".to_owned(),
             "tool" => "Tool".to_owned(),
             other => other.to_owned(),
+        };
+        let body_el = if is_assistant {
+            let mut doc =
+                crate::gpui::markdown::IncrementalMarkdownDoc::new(workspace_root.clone());
+            doc.push_delta(&node.content);
+            doc.seal_turn();
+            let block_count = doc.block_count();
+            if block_count > 0 {
+                let id_prefix = format!("thread-oc-node-{idx}-md");
+                let mut md_col = div().flex().flex_col().gap_2().min_w_0();
+                for b_idx in 0..block_count {
+                    if let Some(block) = doc.block_at(b_idx) {
+                        md_col = md_col.child(render_markdown_block(
+                            view, block, &id_prefix, b_idx, card_r, chip_r, border, cx,
+                        ));
+                    }
+                }
+                md_col.into_any_element()
+            } else {
+                div()
+                    .text_xs()
+                    .text_color(rgba8(chrome.fg_primary))
+                    .child(node.content.clone())
+                    .into_any_element()
+            }
+        } else {
+            div()
+                .text_xs()
+                .text_color(rgba8(chrome.fg_primary))
+                .child(node.content.clone())
+                .into_any_element()
         };
         section = section.child(
             div()
@@ -110,6 +151,9 @@ fn render_oc_transcript_section(
                 .bg(rgba8(chrome.bg_elevated))
                 .border_1()
                 .border_color(rgba8(border))
+                .when(is_user, |el| {
+                    el.border_l_2().border_color(rgba8(chrome.accent_primary))
+                })
                 .child(
                     div()
                         .flex()
@@ -170,12 +214,7 @@ fn render_oc_transcript_section(
                         )
                     })
                 })
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgba8(chrome.fg_primary))
-                        .child(node.content.clone()),
-                ),
+                .child(body_el),
         );
     }
     section
@@ -411,20 +450,454 @@ fn render_oc_composer_assist(
     Some(container.into_any_element())
 }
 
+pub(crate) fn should_render_live_timeline_block(
+    has_live_nodes: bool,
+    is_streaming: bool,
+    has_streaming_tail: bool,
+    block: &crate::gpui::markdown::MarkdownBlock,
+) -> bool {
+    if !has_live_nodes || is_streaming || has_streaming_tail {
+        return true;
+    }
+    matches!(
+        block,
+        crate::gpui::markdown::MarkdownBlock::ToolRow { .. }
+            | crate::gpui::markdown::MarkdownBlock::ThinkingRow { .. }
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_markdown_block(
+    view: &SharbhDesktopView,
+    block: &crate::gpui::markdown::MarkdownBlock,
+    id_prefix: &str,
+    idx: usize,
+    card_r: f32,
+    chip_r: f32,
+    border: srx_icons::theme::Rgba8,
+    cx: &mut Context<'_, SharbhDesktopView>,
+) -> gpui::AnyElement {
+    use crate::gpui::markdown::MarkdownBlock;
+    let spec = view.shell.active_palette();
+    let theme_id = view.shell.theme_ref();
+    let chrome = spec.chrome();
+    let mono_font = resolve_mono_font(view.shell.font_profile());
+    let block_sel = format!("{id_prefix}-block-{idx}");
+    let block_id = SharedString::from(block_sel.clone());
+    match block {
+        MarkdownBlock::Heading { level, text } => div()
+            .id(block_id)
+            .debug_selector(move || block_sel.clone())
+            .text_color(rgba8(chrome.fg_primary))
+            .font_weight(FontWeight::SEMIBOLD)
+            .when(*level <= 1, |el| el.text_lg().pt_2())
+            .when(*level == 2, |el| el.text_base().pt_2())
+            .when(*level >= 3, |el| el.text_sm().pt_1())
+            .child(text.clone())
+            .into_any_element(),
+        MarkdownBlock::Paragraph { text, links } => div()
+            .id(block_id)
+            .debug_selector(move || block_sel.clone())
+            .flex()
+            .flex_col()
+            .gap_1()
+            .text_sm()
+            .line_height(px(22.0))
+            .text_color(rgba8(chrome.fg_primary))
+            .child(text.clone())
+            .when(!links.is_empty(), |el| {
+                let mut row = div().flex().flex_row().flex_wrap().gap_1();
+                for link in links.iter().take(4) {
+                    row = row.child(
+                        div()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded(px(chip_r))
+                            .bg(rgba8(chrome.bg_recessed))
+                            .text_xs()
+                            .text_color(rgba8(chrome.accent_primary))
+                            .child(link.clone()),
+                    );
+                }
+                el.child(row)
+            })
+            .into_any_element(),
+        MarkdownBlock::CodeFence { lang, lines, .. } => {
+            let mut code_box = div()
+                .id(block_id)
+                .debug_selector(move || block_sel.clone())
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
+                .overflow_hidden()
+                .rounded(px(card_r.max(8.0)))
+                .bg(rgba8(chrome.bg_elevated))
+                .when(theme_id.is_high_contrast(), |el| {
+                    el.border_1().border_color(rgba8(border))
+                });
+            let copy_text = lines
+                .iter()
+                .map(|l| l.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let header_lang = if lang.is_empty() {
+                "code".to_owned()
+            } else {
+                lang.to_ascii_lowercase()
+            };
+            let copy_sel = format!("{id_prefix}-copy-{idx}");
+            code_box = code_box.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_1p5()
+                    .bg(rgba8(chrome.bg_recessed))
+                    .when(theme_id.is_high_contrast(), |el| {
+                        el.border_b_1().border_color(rgba8(border))
+                    })
+                    .child(
+                        div()
+                            .font_family(mono_font.clone())
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgba8(chrome.fg_muted))
+                            .child(header_lang),
+                    )
+                    .when(!view.shell.is_kiosk_tv(), |el| {
+                        el.child(
+                            div()
+                                .id(SharedString::from(copy_sel.clone()))
+                                .debug_selector(move || copy_sel.clone())
+                                .px_2()
+                                .py_0p5()
+                                .rounded(px(chip_r))
+                                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                                .text_xs()
+                                .text_color(rgba8(chrome.fg_secondary))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        copy_text.clone(),
+                                    ));
+                                    this.status_message =
+                                        "Copied code block to clipboard.".to_owned();
+                                    cx.notify();
+                                }))
+                                .child("Copy"),
+                        )
+                    }),
+            );
+            let mut code_body = div()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .px_3()
+                .py_2()
+                .overflow_x_hidden()
+                .font_family(mono_font.clone())
+                .text_xs()
+                .line_height(px(18.0))
+                .text_color(rgba8(chrome.fg_primary));
+            for line in lines.iter().take(200) {
+                let mut highlights = Vec::new();
+                let mut prev_end = 0usize;
+                let text_len = line.text.len();
+                for (range, role) in &line.spans {
+                    if range.start >= prev_end
+                        && range.start < range.end
+                        && range.end <= text_len
+                        && line.text.is_char_boundary(range.start)
+                        && line.text.is_char_boundary(range.end)
+                    {
+                        let fg = view
+                            .active_sublime_token_style(*role, chrome.bg_recessed)
+                            .map(|st| {
+                                let [r, g, b] = st.foreground_rgb;
+                                srx_icons::theme::Rgba8 { r, g, b, a: 255 }
+                            })
+                            .unwrap_or_else(|| role.color(spec.syntax()));
+                        highlights.push((
+                            range.clone(),
+                            HighlightStyle {
+                                color: Some(hsla8(fg)),
+                                ..Default::default()
+                            },
+                        ));
+                        prev_end = range.end;
+                    }
+                }
+                let line_text = if line.text.is_empty() {
+                    SharedString::from(" ")
+                } else {
+                    SharedString::from(line.text.clone())
+                };
+                let styled = if highlights.is_empty() {
+                    StyledText::new(line_text)
+                } else {
+                    StyledText::new(line_text).with_highlights(highlights)
+                };
+                code_body = code_body.child(styled);
+            }
+            code_box = code_box.child(code_body);
+            code_box.into_any_element()
+        }
+        MarkdownBlock::ListItem {
+            depth,
+            ordered,
+            text,
+        } => {
+            let bullet = if *ordered { "•" } else { "-" };
+            div()
+                .id(block_id)
+                .debug_selector(move || block_sel.clone())
+                .pl(px(f32::from(*depth) * 14.0))
+                .text_sm()
+                .line_height(px(22.0))
+                .text_color(rgba8(chrome.fg_primary))
+                .child(format!("{bullet} {text}"))
+                .into_any_element()
+        }
+        MarkdownBlock::BlockQuote { text } => div()
+            .id(block_id)
+            .debug_selector(move || block_sel.clone())
+            .pl_3()
+            .pr_2()
+            .py_1p5()
+            .border_l_2()
+            .border_color(rgba8(chrome.accent_primary))
+            .bg(rgba8(chrome.bg_recessed))
+            .rounded_r(px(chip_r))
+            .text_sm()
+            .line_height(px(21.0))
+            .text_color(rgba8(chrome.fg_secondary))
+            .child(text.clone())
+            .into_any_element(),
+        MarkdownBlock::Table { headers, rows } => {
+            let mut tbl = div()
+                .id(block_id)
+                .debug_selector(move || block_sel.clone())
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .p_2()
+                .rounded(px(card_r))
+                .bg(rgba8(chrome.bg_elevated))
+                .when(theme_id.is_high_contrast(), |el| {
+                    el.border_1().border_color(rgba8(border))
+                });
+            if !headers.is_empty() {
+                tbl = tbl.child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgba8(chrome.fg_secondary))
+                        .child(headers.join(" | ")),
+                );
+            }
+            for row in rows.iter().take(64) {
+                tbl = tbl.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_primary))
+                        .child(row.join(" | ")),
+                );
+            }
+            tbl.into_any_element()
+        }
+        MarkdownBlock::MathBlock {
+            raw,
+            rendered,
+            blocked_reason,
+            ..
+        } => {
+            if blocked_reason.is_some() {
+                div()
+                    .id(block_id)
+                    .debug_selector(move || block_sel.clone())
+                    .p_2()
+                    .rounded(px(card_r))
+                    .bg(rgba8(chrome.bg_elevated))
+                    .border_1()
+                    .border_color(rgba8(chrome.status_warn))
+                    .text_xs()
+                    .text_color(rgba8(chrome.status_warn))
+                    .child(rendered.clone())
+                    .into_any_element()
+            } else {
+                crate::gpui::math::render_display_math_block(raw, chrome, card_r, block_sel)
+            }
+        }
+        MarkdownBlock::ThinkingRow {
+            id,
+            summary,
+            body,
+            expanded,
+        } => {
+            let row_id = *id;
+            let marker = if *expanded { "▾" } else { "▸" };
+            let toggle_sel = format!("{id_prefix}-toggle-{row_id}");
+            div()
+                .id(SharedString::from(toggle_sel.clone()))
+                .debug_selector(move || toggle_sel.clone())
+                .flex()
+                .flex_col()
+                .gap_1()
+                .px_3()
+                .py_1p5()
+                .rounded(px(chip_r))
+                .bg(rgba8(chrome.bg_recessed))
+                .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let _ = this.chat_timeline.toggle_row(row_id);
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgba8(chrome.fg_muted))
+                        .child(format!("{marker} {summary}")),
+                )
+                .when(*expanded, |el| {
+                    el.child(
+                        div()
+                            .text_xs()
+                            .line_height(px(18.0))
+                            .text_color(rgba8(chrome.fg_secondary))
+                            .child(body.clone()),
+                    )
+                })
+                .into_any_element()
+        }
+        MarkdownBlock::ToolRow {
+            id,
+            call_id,
+            title,
+            output,
+            cas_digest,
+            total_bytes,
+            expanded,
+            status,
+            ..
+        } => {
+            let row_id = *id;
+            let marker = if *expanded { "▾" } else { "▸" };
+            let state = crate::gpui::markdown::tool_status_label(*status);
+            let shown_title = if title.is_empty() {
+                format!("Tool {}", crate::security::strip_bidi_controls(call_id))
+            } else {
+                title.clone()
+            };
+            let cas_sel = format!("{id_prefix}-tool-cas-{row_id}");
+            let cas_pill = cas_digest
+                .as_ref()
+                .filter(|_| !view.shell.is_kiosk_tv())
+                .map(|digest| {
+                    let short: String = digest.chars().take(12).collect();
+                    let label = format!("CAS {short}… · {total_bytes} B");
+                    let copy_digest = digest.clone();
+                    div()
+                        .id(SharedString::from(cas_sel.clone()))
+                        .debug_selector(move || cas_sel.clone())
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded(px(chip_r))
+                        .bg(rgba8(chrome.bg_recessed))
+                        .when(theme_id.is_high_contrast(), |el| {
+                            el.border_1().border_color(rgba8(border))
+                        })
+                        .hover(|s| s.bg(rgba8(chrome.bg_hover)))
+                        .font_family(mono_font.clone())
+                        .text_xs()
+                        .text_color(rgba8(chrome.fg_muted))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copy_digest.clone()));
+                            this.status_message = "Copied CAS digest to clipboard.".to_owned();
+                            cx.stop_propagation();
+                            cx.notify();
+                        }))
+                        .child(label)
+                });
+            let toggle_sel = format!("{id_prefix}-toggle-{row_id}");
+            div()
+                .id(SharedString::from(toggle_sel.clone()))
+                .debug_selector(move || toggle_sel.clone())
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .overflow_hidden()
+                .gap_1()
+                .px_3()
+                .py_2()
+                .rounded(px(chip_r))
+                .bg(rgba8(chrome.bg_elevated))
+                .when(theme_id.is_high_contrast(), |el| {
+                    el.border_1().border_color(rgba8(border))
+                })
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let _ = this.chat_timeline.toggle_row(row_id);
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .font_family(mono_font.clone())
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgba8(chrome.fg_secondary))
+                                .child(format!("{marker} {state} · {shown_title}")),
+                        )
+                        .when_some(cas_pill, |row, pill| row.child(pill)),
+                )
+                .when(*expanded, |el| {
+                    el.child(
+                        div()
+                            .font_family(mono_font.clone())
+                            .text_xs()
+                            .line_height(px(18.0))
+                            .text_color(rgba8(chrome.fg_primary))
+                            .child(output.clone()),
+                    )
+                })
+                .into_any_element()
+        }
+    }
+}
+
 fn render_workbench_markdown_timeline(
     view: &SharbhDesktopView,
+    has_live_nodes: bool,
     _pad: f32,
     card_r: f32,
     chip_r: f32,
     border: srx_icons::theme::Rgba8,
     cx: &mut Context<'_, SharbhDesktopView>,
 ) -> impl IntoElement {
-    use crate::gpui::markdown::MarkdownBlock;
-    let spec = view.shell.active_palette();
-    let theme_id = view.shell.theme_ref();
-    let chrome = spec.chrome();
-    let mono_font = resolve_mono_font(view.shell.font_profile());
     let count = view.chat_timeline.block_count();
+    let is_streaming = view.chat_composer_model.is_streaming();
+    let has_streaming_tail = view.chat_timeline.has_streaming_tail();
     let mut column = div()
         .id("workbench-md-timeline")
         .debug_selector(|| "workbench-md-timeline".to_owned())
@@ -440,413 +913,24 @@ fn render_workbench_markdown_timeline(
         let Some(block) = view.chat_timeline.block_at(idx) else {
             continue;
         };
-        let block_id = SharedString::from(format!("workbench-md-block-{idx}"));
-        let item = match block {
-            MarkdownBlock::Heading { level, text } => div()
-                .id(block_id)
-                .debug_selector(move || format!("workbench-md-block-{idx}"))
-                .text_color(rgba8(chrome.fg_primary))
-                .font_weight(FontWeight::SEMIBOLD)
-                .when(*level <= 1, |el| el.text_lg().pt_2())
-                .when(*level == 2, |el| el.text_base().pt_2())
-                .when(*level >= 3, |el| el.text_sm().pt_1())
-                .child(text.clone())
-                .into_any_element(),
-            MarkdownBlock::Paragraph { text, links } => div()
-                .id(block_id)
-                .debug_selector(move || format!("workbench-md-block-{idx}"))
-                .flex()
-                .flex_col()
-                .gap_1()
-                .text_sm()
-                .line_height(px(22.0))
-                .text_color(rgba8(chrome.fg_primary))
-                .child(text.clone())
-                .when(!links.is_empty(), |el| {
-                    let mut row = div().flex().flex_row().flex_wrap().gap_1();
-                    for link in links.iter().take(4) {
-                        row = row.child(
-                            div()
-                                .px_1p5()
-                                .py_0p5()
-                                .rounded(px(chip_r))
-                                .bg(rgba8(chrome.bg_recessed))
-                                .text_xs()
-                                .text_color(rgba8(chrome.accent_primary))
-                                .child(link.clone()),
-                        );
-                    }
-                    el.child(row)
-                })
-                .into_any_element(),
-            MarkdownBlock::CodeFence { lang, lines, .. } => {
-                let mut code_box = div()
-                    .id(block_id)
-                    .debug_selector(move || format!("workbench-md-block-{idx}"))
-                    .flex()
-                    .flex_col()
-                    .flex_shrink_0()
-                    .overflow_hidden()
-                    .rounded(px(card_r.max(8.0)))
-                    .bg(rgba8(chrome.bg_elevated))
-                    .when(theme_id.is_high_contrast(), |el| {
-                        el.border_1().border_color(rgba8(border))
-                    });
-                let copy_text = lines
-                    .iter()
-                    .map(|l| l.text.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let header_lang = if lang.is_empty() {
-                    "code".to_owned()
-                } else {
-                    lang.to_ascii_lowercase()
-                };
-                code_box = code_box.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .px_3()
-                        .py_1p5()
-                        .bg(rgba8(chrome.bg_recessed))
-                        .when(theme_id.is_high_contrast(), |el| {
-                            el.border_b_1().border_color(rgba8(border))
-                        })
-                        .child(
-                            div()
-                                .font_family(mono_font.clone())
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgba8(chrome.fg_muted))
-                                .child(header_lang),
-                        )
-                        .when(!view.shell.is_kiosk_tv(), |el| {
-                            el.child(
-                                div()
-                                    .id(SharedString::from(format!("workbench-md-copy-{idx}")))
-                                    .debug_selector(move || format!("workbench-md-copy-{idx}"))
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded(px(chip_r))
-                                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                                    .text_xs()
-                                    .text_color(rgba8(chrome.fg_secondary))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            copy_text.clone(),
-                                        ));
-                                        this.status_message =
-                                            "Copied code block to clipboard.".to_owned();
-                                        cx.notify();
-                                    }))
-                                    .child("Copy"),
-                            )
-                        }),
-                );
-                let mut code_body = div()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .px_3()
-                    .py_2()
-                    .overflow_x_hidden()
-                    .font_family(mono_font.clone())
-                    .text_xs()
-                    .line_height(px(18.0))
-                    .text_color(rgba8(chrome.fg_primary));
-                for line in lines.iter().take(200) {
-                    let mut highlights = Vec::new();
-                    let mut prev_end = 0usize;
-                    let text_len = line.text.len();
-                    for (range, role) in &line.spans {
-                        if range.start >= prev_end
-                            && range.start < range.end
-                            && range.end <= text_len
-                            && line.text.is_char_boundary(range.start)
-                            && line.text.is_char_boundary(range.end)
-                        {
-                            let fg = view
-                                .active_sublime_token_style(*role, chrome.bg_recessed)
-                                .map(|st| {
-                                    let [r, g, b] = st.foreground_rgb;
-                                    srx_icons::theme::Rgba8 { r, g, b, a: 255 }
-                                })
-                                .unwrap_or_else(|| role.color(spec.syntax()));
-                            highlights.push((
-                                range.clone(),
-                                HighlightStyle {
-                                    color: Some(hsla8(fg)),
-                                    ..Default::default()
-                                },
-                            ));
-                            prev_end = range.end;
-                        }
-                    }
-                    let line_text = if line.text.is_empty() {
-                        SharedString::from(" ")
-                    } else {
-                        SharedString::from(line.text.clone())
-                    };
-                    let styled = if highlights.is_empty() {
-                        StyledText::new(line_text)
-                    } else {
-                        StyledText::new(line_text).with_highlights(highlights)
-                    };
-                    code_body = code_body.child(styled);
-                }
-                code_box = code_box.child(code_body);
-                code_box.into_any_element()
-            }
-            MarkdownBlock::ListItem {
-                depth,
-                ordered,
-                text,
-            } => {
-                let bullet = if *ordered { "•" } else { "-" };
-                div()
-                    .id(block_id)
-                    .debug_selector(move || format!("workbench-md-block-{idx}"))
-                    .pl(px(f32::from(*depth) * 14.0))
-                    .text_sm()
-                    .line_height(px(22.0))
-                    .text_color(rgba8(chrome.fg_primary))
-                    .child(format!("{bullet} {text}"))
-                    .into_any_element()
-            }
-            MarkdownBlock::BlockQuote { text } => div()
-                .id(block_id)
-                .debug_selector(move || format!("workbench-md-block-{idx}"))
-                .pl_3()
-                .pr_2()
-                .py_1p5()
-                .border_l_2()
-                .border_color(rgba8(chrome.accent_primary))
-                .bg(rgba8(chrome.bg_recessed))
-                .rounded_r(px(chip_r))
-                .text_sm()
-                .line_height(px(21.0))
-                .text_color(rgba8(chrome.fg_secondary))
-                .child(text.clone())
-                .into_any_element(),
-            MarkdownBlock::Table { headers, rows } => {
-                let mut tbl = div()
-                    .id(block_id)
-                    .debug_selector(move || format!("workbench-md-block-{idx}"))
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .p_2()
-                    .rounded(px(card_r))
-                    .bg(rgba8(chrome.bg_elevated))
-                    .when(theme_id.is_high_contrast(), |el| {
-                        el.border_1().border_color(rgba8(border))
-                    });
-                if !headers.is_empty() {
-                    tbl = tbl.child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgba8(chrome.fg_secondary))
-                            .child(headers.join(" | ")),
-                    );
-                }
-                for row in rows.iter().take(64) {
-                    tbl = tbl.child(
-                        div()
-                            .text_xs()
-                            .text_color(rgba8(chrome.fg_primary))
-                            .child(row.join(" | ")),
-                    );
-                }
-                tbl.into_any_element()
-            }
-            MarkdownBlock::MathBlock {
-                raw,
-                rendered,
-                blocked_reason,
-                ..
-            } => {
-                if blocked_reason.is_some() {
-                    div()
-                        .id(block_id)
-                        .debug_selector(move || format!("workbench-md-block-{idx}"))
-                        .p_2()
-                        .rounded(px(card_r))
-                        .bg(rgba8(chrome.bg_elevated))
-                        .border_1()
-                        .border_color(rgba8(chrome.status_warn))
-                        .text_xs()
-                        .text_color(rgba8(chrome.status_warn))
-                        .child(rendered.clone())
-                        .into_any_element()
-                } else {
-                    crate::gpui::math::render_display_math_block(
-                        raw,
-                        chrome,
-                        card_r,
-                        format!("workbench-md-block-{idx}"),
-                    )
-                }
-            }
-            MarkdownBlock::ThinkingRow {
-                id,
-                summary,
-                body,
-                expanded,
-            } => {
-                let row_id = *id;
-                let marker = if *expanded { "▾" } else { "▸" };
-                div()
-                    .id(SharedString::from(format!("workbench-md-toggle-{row_id}")))
-                    .debug_selector(move || format!("workbench-md-toggle-{row_id}"))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .px_3()
-                    .py_1p5()
-                    .rounded(px(chip_r))
-                    .bg(rgba8(chrome.bg_recessed))
-                    .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let _ = this.chat_timeline.toggle_row(row_id);
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgba8(chrome.fg_muted))
-                            .child(format!("{marker} {summary}")),
-                    )
-                    .when(*expanded, |el| {
-                        el.child(
-                            div()
-                                .text_xs()
-                                .line_height(px(18.0))
-                                .text_color(rgba8(chrome.fg_secondary))
-                                .child(body.clone()),
-                        )
-                    })
-                    .into_any_element()
-            }
-            MarkdownBlock::ToolRow {
-                id,
-                call_id,
-                title,
-                output,
-                cas_digest,
-                total_bytes,
-                expanded,
-                status,
-                ..
-            } => {
-                let row_id = *id;
-                let marker = if *expanded { "▾" } else { "▸" };
-                let state = crate::gpui::markdown::tool_status_label(*status);
-                let shown_title = if title.is_empty() {
-                    format!("Tool {}", crate::security::strip_bidi_controls(call_id))
-                } else {
-                    title.clone()
-                };
-                let cas_pill = cas_digest
-                    .as_ref()
-                    .filter(|_| !view.shell.is_kiosk_tv())
-                    .map(|digest| {
-                        let short: String = digest.chars().take(12).collect();
-                        let label = format!("CAS {short}… · {total_bytes} B");
-                        let copy_digest = digest.clone();
-                        div()
-                            .id(SharedString::from(format!(
-                                "workbench-md-tool-cas-{row_id}"
-                            )))
-                            .debug_selector(move || format!("workbench-md-tool-cas-{row_id}"))
-                            .flex_shrink_0()
-                            .whitespace_nowrap()
-                            .px_1p5()
-                            .py_0p5()
-                            .rounded(px(chip_r))
-                            .bg(rgba8(chrome.bg_recessed))
-                            .when(theme_id.is_high_contrast(), |el| {
-                                el.border_1().border_color(rgba8(border))
-                            })
-                            .hover(|s| s.bg(rgba8(chrome.bg_hover)))
-                            .font_family(mono_font.clone())
-                            .text_xs()
-                            .text_color(rgba8(chrome.fg_muted))
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                    copy_digest.clone(),
-                                ));
-                                this.status_message = "Copied CAS digest to clipboard.".to_owned();
-                                cx.stop_propagation();
-                                cx.notify();
-                            }))
-                            .child(label)
-                    });
-                div()
-                    .id(SharedString::from(format!("workbench-md-toggle-{row_id}")))
-                    .debug_selector(move || format!("workbench-md-toggle-{row_id}"))
-                    .flex()
-                    .flex_col()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .gap_1()
-                    .px_3()
-                    .py_2()
-                    .rounded(px(chip_r))
-                    .bg(rgba8(chrome.bg_elevated))
-                    .when(theme_id.is_high_contrast(), |el| {
-                        el.border_1().border_color(rgba8(border))
-                    })
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let _ = this.chat_timeline.toggle_row(row_id);
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .w_full()
-                            .min_w_0()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .whitespace_nowrap()
-                                    .font_family(mono_font.clone())
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgba8(chrome.fg_secondary))
-                                    .child(format!("{marker} {state} · {shown_title}")),
-                            )
-                            .when_some(cas_pill, |row, pill| row.child(pill)),
-                    )
-                    .when(*expanded, |el| {
-                        el.child(
-                            div()
-                                .font_family(mono_font.clone())
-                                .text_xs()
-                                .line_height(px(18.0))
-                                .text_color(rgba8(chrome.fg_primary))
-                                .child(output.clone()),
-                        )
-                    })
-                    .into_any_element()
-            }
-        };
-        column = column.child(item);
+        if !should_render_live_timeline_block(
+            has_live_nodes,
+            is_streaming,
+            has_streaming_tail,
+            block,
+        ) {
+            continue;
+        }
+        column = column.child(render_markdown_block(
+            view,
+            block,
+            "workbench-md",
+            idx,
+            card_r,
+            chip_r,
+            border,
+            cx,
+        ));
     }
     column
 }
@@ -930,19 +1014,35 @@ pub fn render_thread_stage(
     }
     if has_live_nodes {
         feed = feed.child(render_oc_transcript_section(
-            view, pad, card_r, chip_r, border,
+            view, pad, card_r, chip_r, border, cx,
         ));
     }
-    if view.chat_timeline.block_count() > 0 {
+    let has_visible_live_blocks = (0..view.chat_timeline.block_count()).any(|idx| {
+        view.chat_timeline.block_at(idx).is_some_and(|block| {
+            should_render_live_timeline_block(
+                has_live_nodes,
+                view.chat_composer_model.is_streaming(),
+                view.chat_timeline.has_streaming_tail(),
+                block,
+            )
+        })
+    });
+    if has_visible_live_blocks {
         feed = feed.child(render_workbench_markdown_timeline(
-            view, pad, card_r, chip_r, border, cx,
+            view,
+            has_live_nodes,
+            pad,
+            card_r,
+            chip_r,
+            border,
+            cx,
         ));
     }
 
     let mode_label = match view.oc.chat_composer.active_mode {
-        ChatMode::Agent => "Agent",
-        ChatMode::Plan => "Plan",
-        ChatMode::Fast => "Fast",
+        ChatMode::Agent => view.oc.agent_mode.clone(),
+        ChatMode::Plan => "Plan".to_owned(),
+        ChatMode::Fast => "Fast".to_owned(),
     };
     let composer_focused = view.active_input == InputTarget::ChatComposer;
     let composer_display = if composer_focused {
@@ -2594,7 +2694,7 @@ pub fn render_thread_stage(
                                             .text_color(rgba8(chrome.accent_primary))
                                             .cursor_pointer()
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                this.oc.cycle_chat_mode();
+                                                this.cycle_composer_chat_mode_synced();
                                                 cx.notify();
                                             }))
                                             .child(mode_label),
@@ -2970,5 +3070,66 @@ mod thread_header_tests {
             thread_header_badge(2, true, Some("room-7"), "vwt-main", 2, 1),
             "Multiplayer Thread · room-7 · 2 ops · 1 open comments"
         );
+    }
+
+    #[test]
+    fn live_timeline_deduplicates_settled_prose_while_preserving_tool_and_thinking_rows() {
+        use super::should_render_live_timeline_block;
+        use crate::gpui::markdown::{MarkdownBlock, ToolRowStatus};
+
+        let para = MarkdownBlock::Paragraph {
+            text: "hello".to_owned(),
+            links: Vec::new(),
+        };
+        let fence = MarkdownBlock::CodeFence {
+            lang: "rust".to_owned(),
+            synthetic_path: "snippet.rs",
+            lines: Vec::new(),
+        };
+        let tool = MarkdownBlock::ToolRow {
+            id: 1,
+            turn_id: "t-1".to_owned(),
+            call_id: "c-1".to_owned(),
+            title: "bash".to_owned(),
+            output: "ok".to_owned(),
+            cas_digest: None,
+            total_bytes: 2,
+            expanded: false,
+            status: ToolRowStatus::Ok,
+        };
+        let thinking = MarkdownBlock::ThinkingRow {
+            id: 2,
+            summary: "Thinking".to_owned(),
+            body: "plan".to_owned(),
+            expanded: false,
+        };
+
+        assert!(should_render_live_timeline_block(
+            false, false, false, &para
+        ));
+        assert!(should_render_live_timeline_block(
+            false, false, false, &fence
+        ));
+        assert!(should_render_live_timeline_block(
+            false, false, false, &tool
+        ));
+        assert!(should_render_live_timeline_block(
+            false, false, false, &thinking
+        ));
+
+        assert!(should_render_live_timeline_block(true, true, false, &para));
+        assert!(should_render_live_timeline_block(true, true, false, &tool));
+        assert!(should_render_live_timeline_block(true, false, true, &fence));
+
+        assert!(!should_render_live_timeline_block(
+            true, false, false, &para
+        ));
+        assert!(!should_render_live_timeline_block(
+            true, false, false, &fence
+        ));
+        assert!(should_render_live_timeline_block(true, false, false, &tool));
+        assert!(should_render_live_timeline_block(
+            true, false, false, &thinking
+        ));
     }
 }

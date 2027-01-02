@@ -1964,6 +1964,7 @@ impl SharbhDesktopView {
                     {
                         return true;
                     }
+                    return self.toggle_composer_build_plan_mode();
                 }
                 return false;
             }

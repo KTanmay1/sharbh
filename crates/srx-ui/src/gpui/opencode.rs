@@ -51,6 +51,12 @@ impl SharbhDesktopView {
                     }
                     if let Some(s) = settings {
                         view.oc.agent_mode = s.default_agent_mode;
+                        view.oc.chat_composer.active_mode =
+                            if view.oc.agent_mode.eq_ignore_ascii_case("Plan") {
+                                srx_kit::ChatMode::Plan
+                            } else {
+                                srx_kit::ChatMode::Agent
+                            };
                         view.oc.delivery_mode =
                             if s.default_prompt_delivery.eq_ignore_ascii_case("queue") {
                                 srx_proto::InboxDeliveryMode::Queue
@@ -532,6 +538,11 @@ impl SharbhDesktopView {
             "Plan" => "General".to_owned(),
             "General" => "Explore".to_owned(),
             _ => "Build".to_owned(),
+        };
+        self.oc.chat_composer.active_mode = if self.oc.agent_mode.eq_ignore_ascii_case("Plan") {
+            srx_kit::ChatMode::Plan
+        } else {
+            srx_kit::ChatMode::Agent
         };
         #[cfg(unix)]
         if let (Some(sd), Some(sid)) = (
@@ -1617,9 +1628,55 @@ impl SharbhDesktopView {
             }
         };
         self.oc.agent_mode = canonical.to_owned();
+        self.oc.chat_composer.active_mode = if canonical == "Plan" {
+            srx_kit::ChatMode::Plan
+        } else if self.oc.chat_composer.active_mode == srx_kit::ChatMode::Plan {
+            srx_kit::ChatMode::Agent
+        } else {
+            self.oc.chat_composer.active_mode
+        };
         self.oc_persist_opencode_settings();
         self.status_message = format!("OpenCode agent mode: {canonical}.");
         true
+    }
+
+    /// Toggles the composer and OpenCode agent mode between `Build` and `Plan`.
+    pub fn toggle_composer_build_plan_mode(&mut self) -> bool {
+        if self.shell.is_kiosk_tv() {
+            self.status_message = "TV Kiosk is read-only.".to_owned();
+            return false;
+        }
+        if self.oc.agent_mode.eq_ignore_ascii_case("Plan")
+            || self.oc.chat_composer.active_mode == srx_kit::ChatMode::Plan
+        {
+            let _ = self.oc_set_agent_mode("Build");
+            self.oc.chat_composer.active_mode = srx_kit::ChatMode::Agent;
+        } else {
+            let _ = self.oc_set_agent_mode("Plan");
+            self.oc.chat_composer.active_mode = srx_kit::ChatMode::Plan;
+        }
+        true
+    }
+
+    /// Cycles composer mode (`Agent -> Plan -> Fast -> Agent`) and syncs `oc.agent_mode`.
+    pub fn cycle_composer_chat_mode_synced(&mut self) {
+        if self.shell.is_kiosk_tv() {
+            self.status_message = "TV Kiosk is read-only.".to_owned();
+            return;
+        }
+        match self.oc.cycle_chat_mode() {
+            srx_kit::ChatMode::Plan => {
+                let _ = self.oc_set_agent_mode("Plan");
+            }
+            srx_kit::ChatMode::Agent => {
+                let _ = self.oc_set_agent_mode("Build");
+            }
+            srx_kit::ChatMode::Fast => {
+                let _ = self.oc_set_agent_mode("Build");
+                self.oc.chat_composer.active_mode = srx_kit::ChatMode::Fast;
+                self.status_message = "Chat mode: Fast (Build).".to_owned();
+            }
+        }
     }
 
     /// Cancels the active streaming chat turn, seals the Markdown timeline, and interrupts `srxd`.
@@ -1818,6 +1875,7 @@ impl SharbhDesktopView {
             let show_archived = self.oc.show_archived;
             let repo_id = Self::canonical_desktop_repo_id(self.workspace.root.as_deref());
             if !btw {
+                self.chat_timeline.clear();
                 self.chat_turn_streamed_delta = false;
             }
             let _ = self.dispatch_bg_chat_ipc(move || {
@@ -2003,6 +2061,7 @@ impl SharbhDesktopView {
             let model_id = self.selected_chat_model_id();
             let show_archived = self.oc.show_archived;
             if !btw {
+                self.chat_timeline.clear();
                 self.chat_turn_streamed_delta = false;
             }
             // Wake a parked chat subscriber so it reconnects after a long outage (a no-op when it
@@ -3699,5 +3758,41 @@ mod adr0034_tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn composer_tab_and_mode_pill_keep_agent_mode_and_chat_mode_synced() {
+        use super::SharbhDesktopView;
+        use srx_icons::theme::ThemeId;
+        use srx_kit::ChatMode;
+
+        let mut view = SharbhDesktopView::new(None, false, ThemeId::SharbhDark, false);
+        assert_eq!(view.oc.agent_mode, "Build");
+        assert_eq!(view.oc.chat_composer.active_mode, ChatMode::Agent);
+
+        assert!(view.toggle_composer_build_plan_mode());
+        assert_eq!(view.oc.agent_mode, "Plan");
+        assert_eq!(view.oc.chat_composer.active_mode, ChatMode::Plan);
+
+        assert!(view.toggle_composer_build_plan_mode());
+        assert_eq!(view.oc.agent_mode, "Build");
+        assert_eq!(view.oc.chat_composer.active_mode, ChatMode::Agent);
+
+        view.cycle_composer_chat_mode_synced();
+        assert_eq!(view.oc.chat_composer.active_mode, ChatMode::Plan);
+        assert_eq!(view.oc.agent_mode, "Plan");
+
+        view.cycle_composer_chat_mode_synced();
+        assert_eq!(view.oc.chat_composer.active_mode, ChatMode::Fast);
+        assert_eq!(view.oc.agent_mode, "Build");
+
+        view.cycle_composer_chat_mode_synced();
+        assert_eq!(view.oc.chat_composer.active_mode, ChatMode::Agent);
+        assert_eq!(view.oc.agent_mode, "Build");
+
+        let mut kiosk = SharbhDesktopView::new(None, true, ThemeId::SharbhDark, false);
+        assert!(!kiosk.toggle_composer_build_plan_mode());
+        assert_eq!(kiosk.oc.agent_mode, "Build");
+        assert_eq!(kiosk.oc.chat_composer.active_mode, ChatMode::Agent);
     }
 }

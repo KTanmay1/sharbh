@@ -416,6 +416,7 @@ impl SharbhDesktopView {
         self.chat_backend_driver = Some(chat_driver);
         self.chat_events_rx = Some(chat_ev_rx);
         self.refresh_chat_backends_live();
+        self.oc_refresh_all();
         let drain_wakeup = std::sync::Arc::clone(&self.daemon_wakeup);
         self.daemon_worker_drain_task = Some(cx.spawn(
             async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
