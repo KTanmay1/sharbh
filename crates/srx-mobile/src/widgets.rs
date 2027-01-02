@@ -1004,7 +1004,10 @@ mod tests {
                     .map(|i| TableColumn::new(i, format!("{hostile}-c{i}"), 8))
                     .collect(),
                 (0..320)
-                    .map(|i| TableRow::new(i, (0..50).map(|_| hostile.to_owned()).collect()))
+                    .map(|i| {
+                        let cell_count = if cfg!(miri) && i > 0 { 1 } else { 50 };
+                        TableRow::new(i, (0..cell_count).map(|_| hostile.to_owned()).collect())
+                    })
                     .collect(),
             ),
             500,

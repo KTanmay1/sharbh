@@ -7883,6 +7883,10 @@ mod sse_and_escape_tests {
         ));
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "ring C/asm FFI (OPENSSL_cpuid_setup) is unsupported by Miri"
+    )]
     #[test]
     fn encrypted_draft_roundtrip_preserves_outliner_metadata_and_validates_fields() {
         let mut q = OfflineDraftQueue::new();

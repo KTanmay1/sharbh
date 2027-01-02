@@ -611,6 +611,7 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[cfg_attr(miri, ignore = "file-backed MAP_SHARED mmap is unsupported by Miri")]
     #[test]
     fn unix_mmap_slot_roundtrips_and_rejects_truncation() -> Result<(), PtySysError> {
         let cap = 128;

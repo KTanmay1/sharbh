@@ -1726,6 +1726,10 @@ mod tests {
         Ok(resp)
     }
 
+    #[cfg_attr(
+        miri,
+        ignore = "ring C/asm FFI (OPENSSL_cpuid_setup) is unsupported by Miri"
+    )]
     #[test]
     fn ffi_terminal_drafts_approval_and_push_decrypt() -> Result<(), Box<dyn std::error::Error>> {
         let handle = srx_mobile_create();

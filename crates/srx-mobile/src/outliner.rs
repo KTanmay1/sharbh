@@ -2148,6 +2148,339 @@ fn is_windows_reserved_dir_name(raw: &str) -> bool {
     )
 }
 
+/// One cumulative breadcrumb segment for a mobile namespace slug.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MobileNamespaceCrumb {
+    pub label: String,
+    pub full_slug: String,
+}
+
+/// One descendant page node inside a mobile namespace listing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MobileNamespaceChild {
+    pub slug: String,
+    pub rel_path: String,
+    pub leaf: String,
+    pub depth: usize,
+    pub direct_child: bool,
+}
+
+fn normalize_mobile_namespace_slug(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('\\')
+        || trimmed.chars().any(srx_proto::is_invisible_or_control)
+    {
+        return None;
+    }
+    let replaced = trimmed.replace("___", "/");
+    let mut segs = Vec::new();
+    for seg in replaced.split('/') {
+        let s = seg.trim();
+        if s.is_empty() || s == "." || s == ".." || s.starts_with('.') {
+            return None;
+        }
+        segs.push(s.to_ascii_lowercase());
+        if segs.len() > 16 {
+            return None;
+        }
+    }
+    (!segs.is_empty()).then(|| segs.join("/"))
+}
+
+fn has_unlinked_plain_mention(line: &str, needle: &str) -> bool {
+    let lower_line = line.to_ascii_lowercase();
+    let lower_needle = needle.to_ascii_lowercase();
+    if lower_needle.is_empty() {
+        return false;
+    }
+    let mut masked = vec![false; lower_line.len()];
+    let mut in_code = false;
+    let mut in_link = false;
+    let bytes = lower_line.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes.get(i) == Some(&b'`') {
+            in_code = !in_code;
+            if let Some(slot) = masked.get_mut(i) {
+                *slot = true;
+            }
+            i += 1;
+            continue;
+        }
+        if !in_code && bytes.get(i) == Some(&b'[') && bytes.get(i + 1) == Some(&b'[') {
+            in_link = true;
+            if let Some(slot) = masked.get_mut(i) {
+                *slot = true;
+            }
+            if let Some(slot) = masked.get_mut(i + 1) {
+                *slot = true;
+            }
+            i += 2;
+            continue;
+        }
+        if in_link && bytes.get(i) == Some(&b']') && bytes.get(i + 1) == Some(&b']') {
+            if let Some(slot) = masked.get_mut(i) {
+                *slot = true;
+            }
+            if let Some(slot) = masked.get_mut(i + 1) {
+                *slot = true;
+            }
+            in_link = false;
+            i += 2;
+            continue;
+        }
+        if (in_code || in_link)
+            && let Some(slot) = masked.get_mut(i)
+        {
+            *slot = true;
+        }
+        i += 1;
+    }
+    let mut search_from = 0usize;
+    while let Some(rel) = lower_line
+        .get(search_from..)
+        .and_then(|s| s.find(&lower_needle))
+    {
+        let start = search_from.saturating_add(rel);
+        let end = start.saturating_add(lower_needle.len());
+        let is_masked = masked.get(start..end).is_some_and(|m| m.iter().any(|&v| v));
+        let left_ok = start == 0
+            || lower_line
+                .get(..start)
+                .and_then(|s| s.chars().next_back())
+                .is_none_or(|c| !c.is_alphanumeric() && c != '_');
+        let right_ok = end >= lower_line.len()
+            || lower_line
+                .get(end..)
+                .and_then(|s| s.chars().next())
+                .is_none_or(|c| !c.is_alphanumeric() && c != '_');
+        if !is_masked && left_ok && right_ok {
+            return true;
+        }
+        search_from = start.saturating_add(1);
+    }
+    false
+}
+
+/// One row projected by [`MobileOutlinerStore::query_table`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MobileQueryTableRow {
+    pub page: String,
+    pub task: String,
+    pub priority: String,
+    pub block: String,
+}
+
+/// Sorted, secret-redacted mobile query table projection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MobileQueryTable {
+    pub columns: Vec<String>,
+    pub rows: Vec<MobileQueryTableRow>,
+}
+
+fn extract_mobile_task_marker(body: &str) -> &'static str {
+    let first = body.split_whitespace().next().unwrap_or("");
+    match first {
+        "TODO" => "TODO",
+        "DOING" => "DOING",
+        "DONE" => "DONE",
+        "LATER" => "LATER",
+        "NOW" => "NOW",
+        "WAITING" => "WAITING",
+        "CANCELED" => "CANCELED",
+        "CANCELLED" => "CANCELLED",
+        _ => "NOTE",
+    }
+}
+
+fn extract_mobile_priority(body: &str) -> &'static str {
+    if body.contains("[#A]") {
+        "[#A]"
+    } else if body.contains("[#B]") {
+        "[#B]"
+    } else if body.contains("[#C]") {
+        "[#C]"
+    } else {
+        "-"
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MobileTransclusionKind {
+    BlockRef,
+    EmbedBlock,
+    EmbedPage,
+}
+
+#[derive(Debug, Clone)]
+struct MobileTransclusionToken {
+    kind: MobileTransclusionKind,
+    target: String,
+    key: String,
+    raw: String,
+}
+
+fn truncate_mobile_preview(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    let mut end = max_bytes.saturating_sub(3).min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out = text.get(..end).unwrap_or("").trim_end().to_owned();
+    out.push_str("...");
+    out
+}
+
+fn extract_mobile_transclusion_tokens(line: &str) -> Vec<MobileTransclusionToken> {
+    let mut out = Vec::new();
+    let mut rest = line;
+    while out.len() < 16 {
+        let Some(pos) = rest.find("{{embed ") else {
+            break;
+        };
+        let after = rest.get(pos.saturating_add(8)..).unwrap_or("");
+        let Some(end) = after.find("}}") else {
+            break;
+        };
+        let inner = after.get(..end).unwrap_or("").trim();
+        let raw = format!("{{{{embed {inner}}}}}");
+        if let Some(u) = inner.strip_prefix("((").and_then(|s| s.strip_suffix("))")) {
+            let id = u.trim();
+            if !id.is_empty() {
+                out.push(MobileTransclusionToken {
+                    kind: MobileTransclusionKind::EmbedBlock,
+                    target: id.to_owned(),
+                    key: format!("embed:(({id}))"),
+                    raw,
+                });
+            }
+        } else if let Some(p) = inner.strip_prefix("[[").and_then(|s| s.strip_suffix("]]")) {
+            let slug = p.trim();
+            if !slug.is_empty() {
+                out.push(MobileTransclusionToken {
+                    kind: MobileTransclusionKind::EmbedPage,
+                    target: slug.to_owned(),
+                    key: format!("[[{}]]", slug.to_ascii_lowercase()),
+                    raw,
+                });
+            }
+        }
+        rest = after.get(end.saturating_add(2)..).unwrap_or("");
+    }
+    let mut ref_rest = line;
+    while out.len() < 16 {
+        let Some(pos) = ref_rest.find("((") else {
+            break;
+        };
+        let after = ref_rest.get(pos.saturating_add(2)..).unwrap_or("");
+        let Some(end) = after.find("))") else {
+            break;
+        };
+        let id = after.get(..end).unwrap_or("").trim();
+        if !id.is_empty()
+            && !id.contains('(')
+            && !id.contains(')')
+            && !line.contains(&format!("{{{{embed (({id}))}}}}"))
+        {
+            out.push(MobileTransclusionToken {
+                kind: MobileTransclusionKind::BlockRef,
+                target: id.to_owned(),
+                key: format!("(({id}))"),
+                raw: format!("(({id}))"),
+            });
+        }
+        ref_rest = after.get(end.saturating_add(2)..).unwrap_or("");
+    }
+    out
+}
+
+/// Validates and normalizes a vault-local raster asset path (`assets/<name>.(png|jpg|jpeg|webp)`).
+pub fn normalize_mobile_vault_asset_path(raw: &str) -> Option<String> {
+    if raw.chars().any(srx_proto::is_invisible_or_control) {
+        return None;
+    }
+    let mut s = raw.trim();
+    if let Some(stripped) = s.strip_prefix("file:") {
+        s = stripped;
+    }
+    if let Some(stripped) = s.strip_prefix("./") {
+        s = stripped;
+    } else if let Some(stripped) = s.strip_prefix("../") {
+        s = stripped;
+    }
+    let rest = s.strip_prefix("assets/")?;
+    if rest.is_empty()
+        || rest.len() > 120
+        || rest.starts_with('.')
+        || rest.contains('/')
+        || rest.contains('\\')
+        || rest.contains("..")
+        || !rest
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+    {
+        return None;
+    }
+    let lower = rest.to_ascii_lowercase();
+    if !(lower.ends_with(".png")
+        || lower.ends_with(".jpg")
+        || lower.ends_with(".jpeg")
+        || lower.ends_with(".webp"))
+    {
+        return None;
+    }
+    Some(format!("assets/{rest}"))
+}
+
+/// Extracts deduplicated safe vault raster asset paths from Markdown/Org block text (cap `16`).
+pub fn extract_block_asset_paths(block: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = block;
+    while out.len() < 16 {
+        let Some(pos) = rest.find("![") else {
+            break;
+        };
+        let after_bang = rest.get(pos.saturating_add(2)..).unwrap_or("");
+        let Some(mid) = after_bang.find("](") else {
+            rest = after_bang;
+            continue;
+        };
+        let after_mid = after_bang.get(mid.saturating_add(2)..).unwrap_or("");
+        let Some(end) = after_mid.find(')') else {
+            break;
+        };
+        let target = after_mid.get(..end).unwrap_or("");
+        if let Some(norm) = normalize_mobile_vault_asset_path(target)
+            && !out.contains(&norm)
+        {
+            out.push(norm);
+        }
+        rest = after_mid.get(end.saturating_add(1)..).unwrap_or("");
+    }
+    let mut org_rest = block;
+    while out.len() < 16 {
+        let Some(pos) = org_rest.find("[[") else {
+            break;
+        };
+        let after = org_rest.get(pos.saturating_add(2)..).unwrap_or("");
+        let Some(end) = after.find("]]") else {
+            break;
+        };
+        let inner = after.get(..end).unwrap_or("");
+        let target = inner.split("][").next().unwrap_or("");
+        if let Some(norm) = normalize_mobile_vault_asset_path(target)
+            && !out.contains(&norm)
+        {
+            out.push(norm);
+        }
+        org_rest = after.get(end.saturating_add(2)..).unwrap_or("");
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2993,337 +3326,4 @@ mod tests {
         assert_eq!(store.open_namespace_parent().as_deref(), Some("arch"));
         assert_eq!(store.open_namespace_parent().as_deref(), None);
     }
-}
-
-/// One cumulative breadcrumb segment for a mobile namespace slug.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MobileNamespaceCrumb {
-    pub label: String,
-    pub full_slug: String,
-}
-
-/// One descendant page node inside a mobile namespace listing.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MobileNamespaceChild {
-    pub slug: String,
-    pub rel_path: String,
-    pub leaf: String,
-    pub depth: usize,
-    pub direct_child: bool,
-}
-
-fn normalize_mobile_namespace_slug(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.contains('\\')
-        || trimmed.chars().any(srx_proto::is_invisible_or_control)
-    {
-        return None;
-    }
-    let replaced = trimmed.replace("___", "/");
-    let mut segs = Vec::new();
-    for seg in replaced.split('/') {
-        let s = seg.trim();
-        if s.is_empty() || s == "." || s == ".." || s.starts_with('.') {
-            return None;
-        }
-        segs.push(s.to_ascii_lowercase());
-        if segs.len() > 16 {
-            return None;
-        }
-    }
-    (!segs.is_empty()).then(|| segs.join("/"))
-}
-
-fn has_unlinked_plain_mention(line: &str, needle: &str) -> bool {
-    let lower_line = line.to_ascii_lowercase();
-    let lower_needle = needle.to_ascii_lowercase();
-    if lower_needle.is_empty() {
-        return false;
-    }
-    let mut masked = vec![false; lower_line.len()];
-    let mut in_code = false;
-    let mut in_link = false;
-    let bytes = lower_line.as_bytes();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes.get(i) == Some(&b'`') {
-            in_code = !in_code;
-            if let Some(slot) = masked.get_mut(i) {
-                *slot = true;
-            }
-            i += 1;
-            continue;
-        }
-        if !in_code && bytes.get(i) == Some(&b'[') && bytes.get(i + 1) == Some(&b'[') {
-            in_link = true;
-            if let Some(slot) = masked.get_mut(i) {
-                *slot = true;
-            }
-            if let Some(slot) = masked.get_mut(i + 1) {
-                *slot = true;
-            }
-            i += 2;
-            continue;
-        }
-        if in_link && bytes.get(i) == Some(&b']') && bytes.get(i + 1) == Some(&b']') {
-            if let Some(slot) = masked.get_mut(i) {
-                *slot = true;
-            }
-            if let Some(slot) = masked.get_mut(i + 1) {
-                *slot = true;
-            }
-            in_link = false;
-            i += 2;
-            continue;
-        }
-        if (in_code || in_link)
-            && let Some(slot) = masked.get_mut(i)
-        {
-            *slot = true;
-        }
-        i += 1;
-    }
-    let mut search_from = 0usize;
-    while let Some(rel) = lower_line
-        .get(search_from..)
-        .and_then(|s| s.find(&lower_needle))
-    {
-        let start = search_from.saturating_add(rel);
-        let end = start.saturating_add(lower_needle.len());
-        let is_masked = masked.get(start..end).is_some_and(|m| m.iter().any(|&v| v));
-        let left_ok = start == 0
-            || lower_line
-                .get(..start)
-                .and_then(|s| s.chars().next_back())
-                .is_none_or(|c| !c.is_alphanumeric() && c != '_');
-        let right_ok = end >= lower_line.len()
-            || lower_line
-                .get(end..)
-                .and_then(|s| s.chars().next())
-                .is_none_or(|c| !c.is_alphanumeric() && c != '_');
-        if !is_masked && left_ok && right_ok {
-            return true;
-        }
-        search_from = start.saturating_add(1);
-    }
-    false
-}
-
-/// One row projected by [`MobileOutlinerStore::query_table`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MobileQueryTableRow {
-    pub page: String,
-    pub task: String,
-    pub priority: String,
-    pub block: String,
-}
-
-/// Sorted, secret-redacted mobile query table projection.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MobileQueryTable {
-    pub columns: Vec<String>,
-    pub rows: Vec<MobileQueryTableRow>,
-}
-
-fn extract_mobile_task_marker(body: &str) -> &'static str {
-    let first = body.split_whitespace().next().unwrap_or("");
-    match first {
-        "TODO" => "TODO",
-        "DOING" => "DOING",
-        "DONE" => "DONE",
-        "LATER" => "LATER",
-        "NOW" => "NOW",
-        "WAITING" => "WAITING",
-        "CANCELED" => "CANCELED",
-        "CANCELLED" => "CANCELLED",
-        _ => "NOTE",
-    }
-}
-
-fn extract_mobile_priority(body: &str) -> &'static str {
-    if body.contains("[#A]") {
-        "[#A]"
-    } else if body.contains("[#B]") {
-        "[#B]"
-    } else if body.contains("[#C]") {
-        "[#C]"
-    } else {
-        "-"
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MobileTransclusionKind {
-    BlockRef,
-    EmbedBlock,
-    EmbedPage,
-}
-
-#[derive(Debug, Clone)]
-struct MobileTransclusionToken {
-    kind: MobileTransclusionKind,
-    target: String,
-    key: String,
-    raw: String,
-}
-
-fn truncate_mobile_preview(text: &str, max_bytes: usize) -> String {
-    if text.len() <= max_bytes {
-        return text.to_owned();
-    }
-    let mut end = max_bytes.saturating_sub(3).min(text.len());
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    let mut out = text.get(..end).unwrap_or("").trim_end().to_owned();
-    out.push_str("...");
-    out
-}
-
-fn extract_mobile_transclusion_tokens(line: &str) -> Vec<MobileTransclusionToken> {
-    let mut out = Vec::new();
-    let mut rest = line;
-    while out.len() < 16 {
-        let Some(pos) = rest.find("{{embed ") else {
-            break;
-        };
-        let after = rest.get(pos.saturating_add(8)..).unwrap_or("");
-        let Some(end) = after.find("}}") else {
-            break;
-        };
-        let inner = after.get(..end).unwrap_or("").trim();
-        let raw = format!("{{{{embed {inner}}}}}");
-        if let Some(u) = inner.strip_prefix("((").and_then(|s| s.strip_suffix("))")) {
-            let id = u.trim();
-            if !id.is_empty() {
-                out.push(MobileTransclusionToken {
-                    kind: MobileTransclusionKind::EmbedBlock,
-                    target: id.to_owned(),
-                    key: format!("embed:(({id}))"),
-                    raw,
-                });
-            }
-        } else if let Some(p) = inner.strip_prefix("[[").and_then(|s| s.strip_suffix("]]")) {
-            let slug = p.trim();
-            if !slug.is_empty() {
-                out.push(MobileTransclusionToken {
-                    kind: MobileTransclusionKind::EmbedPage,
-                    target: slug.to_owned(),
-                    key: format!("[[{}]]", slug.to_ascii_lowercase()),
-                    raw,
-                });
-            }
-        }
-        rest = after.get(end.saturating_add(2)..).unwrap_or("");
-    }
-    let mut ref_rest = line;
-    while out.len() < 16 {
-        let Some(pos) = ref_rest.find("((") else {
-            break;
-        };
-        let after = ref_rest.get(pos.saturating_add(2)..).unwrap_or("");
-        let Some(end) = after.find("))") else {
-            break;
-        };
-        let id = after.get(..end).unwrap_or("").trim();
-        if !id.is_empty()
-            && !id.contains('(')
-            && !id.contains(')')
-            && !line.contains(&format!("{{{{embed (({id}))}}}}"))
-        {
-            out.push(MobileTransclusionToken {
-                kind: MobileTransclusionKind::BlockRef,
-                target: id.to_owned(),
-                key: format!("(({id}))"),
-                raw: format!("(({id}))"),
-            });
-        }
-        ref_rest = after.get(end.saturating_add(2)..).unwrap_or("");
-    }
-    out
-}
-
-/// Validates and normalizes a vault-local raster asset path (`assets/<name>.(png|jpg|jpeg|webp)`).
-pub fn normalize_mobile_vault_asset_path(raw: &str) -> Option<String> {
-    if raw.chars().any(srx_proto::is_invisible_or_control) {
-        return None;
-    }
-    let mut s = raw.trim();
-    if let Some(stripped) = s.strip_prefix("file:") {
-        s = stripped;
-    }
-    if let Some(stripped) = s.strip_prefix("./") {
-        s = stripped;
-    } else if let Some(stripped) = s.strip_prefix("../") {
-        s = stripped;
-    }
-    let rest = s.strip_prefix("assets/")?;
-    if rest.is_empty()
-        || rest.len() > 120
-        || rest.starts_with('.')
-        || rest.contains('/')
-        || rest.contains('\\')
-        || rest.contains("..")
-        || !rest
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
-    {
-        return None;
-    }
-    let lower = rest.to_ascii_lowercase();
-    if !(lower.ends_with(".png")
-        || lower.ends_with(".jpg")
-        || lower.ends_with(".jpeg")
-        || lower.ends_with(".webp"))
-    {
-        return None;
-    }
-    Some(format!("assets/{rest}"))
-}
-
-/// Extracts deduplicated safe vault raster asset paths from Markdown/Org block text (cap `16`).
-pub fn extract_block_asset_paths(block: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut rest = block;
-    while out.len() < 16 {
-        let Some(pos) = rest.find("![") else {
-            break;
-        };
-        let after_bang = rest.get(pos.saturating_add(2)..).unwrap_or("");
-        let Some(mid) = after_bang.find("](") else {
-            rest = after_bang;
-            continue;
-        };
-        let after_mid = after_bang.get(mid.saturating_add(2)..).unwrap_or("");
-        let Some(end) = after_mid.find(')') else {
-            break;
-        };
-        let target = after_mid.get(..end).unwrap_or("");
-        if let Some(norm) = normalize_mobile_vault_asset_path(target)
-            && !out.contains(&norm)
-        {
-            out.push(norm);
-        }
-        rest = after_mid.get(end.saturating_add(1)..).unwrap_or("");
-    }
-    let mut org_rest = block;
-    while out.len() < 16 {
-        let Some(pos) = org_rest.find("[[") else {
-            break;
-        };
-        let after = org_rest.get(pos.saturating_add(2)..).unwrap_or("");
-        let Some(end) = after.find("]]") else {
-            break;
-        };
-        let inner = after.get(..end).unwrap_or("");
-        let target = inner.split("][").next().unwrap_or("");
-        if let Some(norm) = normalize_mobile_vault_asset_path(target)
-            && !out.contains(&norm)
-        {
-            out.push(norm);
-        }
-        org_rest = after.get(end.saturating_add(2)..).unwrap_or("");
-    }
-    out
 }
