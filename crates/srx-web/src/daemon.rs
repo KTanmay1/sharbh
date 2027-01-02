@@ -1524,17 +1524,6 @@ mod unix {
         for pair in &mut paired_devices {
             sanitize_pair_record(pair, true);
         }
-        // The subscription shortens the read deadline and can push frames after the drain ends,
-        // so it gets its own connection.
-        let swarm_events = subscribe_swarm_events(
-            dir,
-            &srx_proto::SwarmEventSubscribeRequest {
-                run_id: None,
-                max_events: 16,
-            },
-            std::time::Duration::from_millis(80),
-        )
-        .unwrap_or_default();
         let mut usage_model = String::new();
         let mut circuit_breaker_state = String::new();
         let mut usage_summary = None;
@@ -1763,6 +1752,18 @@ mod unix {
             })
             .unwrap_or_else(|_| super::IdentityDetailView::inactive());
         let identity_view = identity_detail.status.clone();
+        drop(client);
+        // The subscription shortens the read deadline and can push frames after the drain ends,
+        // so it runs on its own connection after the snapshot connection closes (no concurrent peer stall).
+        let swarm_events = subscribe_swarm_events(
+            dir,
+            &srx_proto::SwarmEventSubscribeRequest {
+                run_id: None,
+                max_events: 16,
+            },
+            std::time::Duration::from_millis(80),
+        )
+        .unwrap_or_default();
         DaemonSnapshot {
             connected: true,
             status_message: "Connected to srxd (client.sock)".to_owned(),

@@ -3278,8 +3278,13 @@ fn daemon_snapshot_fetches_host_discovery_on_one_connection() {
         .set_nonblocking(true)
         .unwrap_or_else(|e| panic!("nonblocking: {e}"));
     let accepted = Arc::new(AtomicUsize::new(0));
+    let host_discovery_conn = Arc::new(AtomicUsize::new(0));
     let stop = Arc::new(AtomicBool::new(false));
-    let (accepted_c, stop_c) = (Arc::clone(&accepted), Arc::clone(&stop));
+    let (accepted_c, host_discovery_conn_c, stop_c) = (
+        Arc::clone(&accepted),
+        Arc::clone(&host_discovery_conn),
+        Arc::clone(&stop),
+    );
     // One thread serves one connection at a time, like a single-threaded peer.
     let handle = thread::spawn(move || {
         while !stop_c.load(Ordering::Acquire) {
@@ -3287,7 +3292,7 @@ fn daemon_snapshot_fetches_host_discovery_on_one_connection() {
                 thread::sleep(Duration::from_millis(5));
                 continue;
             };
-            accepted_c.fetch_add(1, Ordering::AcqRel);
+            let conn_id = accepted_c.fetch_add(1, Ordering::AcqRel) + 1;
             let _ = stream.set_nonblocking(false);
             let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
             let mut rx = StreamSeqTracker::new();
@@ -3335,6 +3340,7 @@ fn daemon_snapshot_fetches_host_discovery_on_one_connection() {
                 let body = match env.kind {
                     CMD_PING => b"{\"ok\":true}".to_vec(),
                     CMD_HOST_DISCOVERY_STATUS => {
+                        host_discovery_conn_c.store(conn_id, Ordering::Release);
                         serde_json::to_vec(&srx_proto::HostDiscoveryStatusResp {
                             discovery_epoch: 42,
                             probe_stage: srx_proto::ProbeStage::default(),
@@ -3381,9 +3387,14 @@ fn daemon_snapshot_fetches_host_discovery_on_one_connection() {
         snap.status_message
     );
     assert_eq!(
-        accepted.load(Ordering::Acquire),
+        host_discovery_conn.load(Ordering::Acquire),
         1,
-        "query_daemon_snapshot must use exactly one srxd connection"
+        "host discovery must run on the first snapshot connection"
+    );
+    assert_eq!(
+        accepted.load(Ordering::Acquire),
+        2,
+        "query_daemon_snapshot must use one snapshot connection plus one sequential swarm drain connection"
     );
     assert_eq!(
         snap.host_discovery.map(|h| h.discovery_epoch),
