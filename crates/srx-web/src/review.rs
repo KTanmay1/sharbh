@@ -115,12 +115,15 @@ pub(crate) fn render_rfc_page_shell(
 <a class=\"brand\" href=\"/\"><span class=\"brand-mark\">SR</span>SHARBH WEB <span class=\"badge badge-ok\">0 B JS</span></a>\
 <nav class=\"nav-primary\" aria-label=\"{}\">\
 <a href=\"/\">Workspace</a>\
+<a href=\"/workspace\">Workbench</a>\
 <a href=\"/review\">Review</a>\
 <a href=\"/contracts\">Contracts</a>\
 <a href=\"/repro\">Repro</a>\
 <a href=\"/twin\">Twin</a>\
 <a href=\"/speculate\">Speculate</a>\
 <a href=\"/checkers\">Checkers</a>\
+<a href=\"/envelopes\">Envelopes</a>\
+<a href=\"/evolution\">Evolution</a>\
 <a href=\"/browser\">Browser</a>\
 <a href=\"/spaces\">Spaces</a>\
 <a href=\"/frontier\">Frontier</a>\

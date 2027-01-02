@@ -2602,7 +2602,7 @@ fn page_shell_with_mesh_posture(
     )
 }
 
-/// Renders the zero-JS Roam, supervision, and RFC navigation buttons when a paired `session_token`
+/// Renders the thirteen zero-JS Roam, supervision, and RFC navigation buttons when a paired `session_token`
 /// input is active, or read-only GET links when unpaired.
 pub(crate) fn render_operator_supervision_nav(token_input: &str) -> String {
     if token_input.is_empty() {
@@ -2617,6 +2617,8 @@ pub(crate) fn render_operator_supervision_nav(token_input: &str) -> String {
 <button type=\"submit\" class=\"nav-btn\">Spaces</button></form>\
 <form method=\"post\" action=\"/frontier\">{token_input}\
 <button type=\"submit\" class=\"nav-btn\">Frontier</button></form>\
+<form method=\"post\" action=\"/workspace\">{token_input}\
+<button type=\"submit\" class=\"nav-btn\">Workbench</button></form>\
 <form method=\"post\" action=\"/review\">{token_input}\
 <button type=\"submit\" class=\"nav-btn\">Review</button></form>\
 <form method=\"post\" action=\"/contracts\">{token_input}\
@@ -2628,7 +2630,11 @@ pub(crate) fn render_operator_supervision_nav(token_input: &str) -> String {
 <form method=\"post\" action=\"/speculate\">{token_input}\
 <button type=\"submit\" class=\"nav-btn\">Speculate</button></form>\
 <form method=\"post\" action=\"/checkers\">{token_input}\
-<button type=\"submit\" class=\"nav-btn\">Checkers</button></form>"
+<button type=\"submit\" class=\"nav-btn\">Checkers</button></form>\
+<form method=\"post\" action=\"/envelopes\">{token_input}\
+<button type=\"submit\" class=\"nav-btn\">Envelopes</button></form>\
+<form method=\"post\" action=\"/evolution\">{token_input}\
+<button type=\"submit\" class=\"nav-btn\">Evolution</button></form>"
         )
     }
 }
@@ -2903,6 +2909,7 @@ fn encode_workbench_query_param(input: &str) -> String {
 
 /// Renders the minimalist two-pane zero-JS SSR workbench (`GET /workspace`).
 pub fn render_workspace_workbench_page(model: &WorkbenchPageModel<'_>) -> String {
+    let is_operator = model.session.role == "Operator";
     let notice_html = match model.notice {
         Some((cls, msg)) => format!(
             "<div class=\"alert {}\"><strong>{}</strong></div>\n",
@@ -2995,42 +3002,20 @@ pub fn render_workspace_workbench_page(model: &WorkbenchPageModel<'_>) -> String
         format!("<input type=\"hidden\" name=\"session_id\" value=\"{active_esc}\">")
     };
 
-    let body = format!(
-        "<section class=\"ws-topbar\">\
-<div class=\"ws-topbar-left\">\
-<h1>{}</h1>\
-<div class=\"pills\">\
-<span class=\"badge badge-ok\">Zero-JS SSR</span>\
-<span class=\"badge\">Role: {}</span>\
-<span class=\"badge\">Egress: {:?}</span>\
-</div>\
-</div>\
-<nav class=\"nav-primary\" aria-label=\"Workspace tools\">\
-<a href=\"/review\">Review</a>\
-<a href=\"/browser\">Browser</a>\
-<a href=\"/delta\">Delta</a>\
-<a href=\"/spaces\">Spaces</a>\
-<a href=\"/\">Pairing</a>\
-</nav>\
-</section>\n\
-{notice_html}\
-<div class=\"ws-grid\">\
-<aside class=\"card\" aria-label=\"Sessions\">\
-<h2>Sessions</h2>\
-<form class=\"btn-row\" method=\"post\" action=\"/workspace/daemon/chat/create\">\
+    let new_session_html = if is_operator {
+        format!(
+            "<form class=\"btn-row\" method=\"post\" action=\"/workspace/daemon/chat/create\">\
 <input type=\"hidden\" name=\"session_token\" value=\"{tok_esc}\">\
 <button class=\"btn btn-primary\" type=\"submit\">New Session</button>\
-</form>\
-<div class=\"file-list\">\n{session_items}</div>\
-</aside>\
-<section class=\"ws-main-col\" aria-label=\"Chat workbench\">\
-<div class=\"card\">\
-<div class=\"pills\"><h2>Transcript</h2><a class=\"badge\" href=\"{sse_href_esc}\">Live SSE Feed</a></div>\
-{transcript_html}\
-</div>\
-<div class=\"card card-hi\">\
-<h2>Composer</h2>\
-<p>Supports <code>/plan</code>, <code>/fast</code>, <code>/btw</code>, and workspace <code>/&lt;skill&gt;</code> commands.</p>\
+</form>"
+        )
+    } else {
+        String::new()
+    };
+
+    let composer_html = if is_operator {
+        format!(
+            "<p>Supports <code>/plan</code>, <code>/fast</code>, <code>/btw</code>, and workspace <code>/&lt;skill&gt;</code> commands.</p>\
 <form method=\"post\" action=\"/workspace\">\
 {hidden_sid_html}\
 <div class=\"row\">\
@@ -3052,7 +3037,53 @@ pub fn render_workspace_workbench_page(model: &WorkbenchPageModel<'_>) -> String
 <button class=\"btn btn-primary\" type=\"submit\">Send Prompt</button>\
 <a class=\"btn\" href=\"{sse_href_esc}\">Follow Stream</a>\
 </div>\
-</form>\
+</form>"
+        )
+    } else {
+        "<p class=\"notice\">Read-only session: chat mutations are disabled.</p>".to_owned()
+    };
+
+    let body = format!(
+        "<section class=\"ws-topbar\">\
+<div class=\"ws-topbar-left\">\
+<h1>{}</h1>\
+<div class=\"pills\">\
+<span class=\"badge badge-ok\">Zero-JS SSR</span>\
+<span class=\"badge\">Role: {}</span>\
+<span class=\"badge\">Egress: {:?}</span>\
+</div>\
+</div>\
+<nav class=\"nav-primary\" aria-label=\"Workspace tools\">\
+<a href=\"/review\">Review</a>\
+<a href=\"/contracts\">Contracts</a>\
+<a href=\"/repro\">Repro</a>\
+<a href=\"/twin\">Twin</a>\
+<a href=\"/speculate\">Speculate</a>\
+<a href=\"/checkers\">Checkers</a>\
+<a href=\"/envelopes\">Envelopes</a>\
+<a href=\"/evolution\">Evolution</a>\
+<a href=\"/browser\">Browser</a>\
+<a href=\"/spaces\">Spaces</a>\
+<a href=\"/frontier\">Frontier</a>\
+<a href=\"/delta\">Delta</a>\
+<a href=\"/\">Pairing</a>\
+</nav>\
+</section>\n\
+{notice_html}\
+<div class=\"ws-grid\">\
+<aside class=\"card\" aria-label=\"Sessions\">\
+<h2>Sessions</h2>\
+{new_session_html}\
+<div class=\"file-list\">\n{session_items}</div>\
+</aside>\
+<section class=\"ws-main-col\" aria-label=\"Chat workbench\">\
+<div class=\"card\">\
+<div class=\"pills\"><h2>Transcript</h2><a class=\"badge\" href=\"{sse_href_esc}\">Live SSE Feed</a></div>\
+{transcript_html}\
+</div>\
+<div class=\"card card-hi\">\
+<h2>Composer</h2>\
+{composer_html}\
 </div>\
 </section>\
 </div>\n",
@@ -3060,7 +3091,23 @@ pub fn render_workspace_workbench_page(model: &WorkbenchPageModel<'_>) -> String
         html_escape(&model.session.role),
         model.egress,
     );
-    page_shell("Workspace", model.egress, &body)
+    let airgap = AirgapSurfaceView::from_posture(model.egress, HostRadioAdvisory::Partial);
+    let proximity = ProximitySurfaceView::disabled();
+    let appearance = ShellAppearance {
+        session_token: is_operator.then_some(model.session.session_token.as_str()),
+        ..ShellAppearance::default()
+    };
+    render_shell(
+        ShellKind::Workspace,
+        "Workspace",
+        model.egress,
+        &airgap,
+        &proximity,
+        &MeshBannerState::disabled(),
+        &IdentityStatusView::inactive(),
+        &appearance,
+        &body,
+    )
 }
 
 /// Renders the unauthenticated origin-isolated pairing screen (`GET /`).

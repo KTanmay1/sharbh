@@ -418,16 +418,19 @@ mod tests {
         assert!(html.contains("Operator session active"));
         let needle =
             "<input type=\"hidden\" name=\"session_token\" value=\"tok-&quot;op&quot;&amp;1\">";
-        // 6 action forms + 10 header nav forms + 1 inspect form
-        assert_eq!(html.matches(needle).count(), 17);
+        // 6 action forms + 13 header nav forms + 1 inspect form
+        assert_eq!(html.matches(needle).count(), 20);
         for action in [
             "action=\"/roam\"",
+            "action=\"/workspace\"",
             "action=\"/review\"",
             "action=\"/contracts\"",
             "action=\"/repro\"",
             "action=\"/twin\"",
             "action=\"/speculate\"",
             "action=\"/checkers\"",
+            "action=\"/envelopes\"",
+            "action=\"/evolution\"",
         ] {
             assert!(html.contains(action), "missing {action}");
         }

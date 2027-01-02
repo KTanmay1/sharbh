@@ -640,14 +640,17 @@ fn browser_takeover_nav_and_form_session_token_enforce_operator_rbac() {
     assert!(html.contains("href=\"/assets/app.css\""));
     assert!(html.contains("Operator session active"));
     let tok_input = format!("<input type=\"hidden\" name=\"session_token\" value=\"{op_tok}\">");
-    assert_eq!(html.matches(&tok_input).count(), 17);
+    assert_eq!(html.matches(&tok_input).count(), 20);
     for action in [
+        "action=\"/workspace\"",
         "action=\"/review\"",
         "action=\"/contracts\"",
         "action=\"/repro\"",
         "action=\"/twin\"",
         "action=\"/speculate\"",
         "action=\"/checkers\"",
+        "action=\"/envelopes\"",
+        "action=\"/evolution\"",
     ] {
         assert!(html.contains(action), "missing {action} on /browser");
     }
@@ -741,14 +744,17 @@ fn browser_takeover_nav_and_form_session_token_enforce_operator_rbac() {
     assert!(ok_page.contains("href=\"/assets/app.css\""));
     assert!(ok_page.contains("Operator session active"));
     assert!(ok_page.contains("requires connected srxd daemon"));
-    assert_eq!(ok_page.matches(&tok_input).count(), 17);
+    assert_eq!(ok_page.matches(&tok_input).count(), 20);
     for action in [
+        "action=\"/workspace\"",
         "action=\"/review\"",
         "action=\"/contracts\"",
         "action=\"/repro\"",
         "action=\"/twin\"",
         "action=\"/speculate\"",
         "action=\"/checkers\"",
+        "action=\"/envelopes\"",
+        "action=\"/evolution\"",
     ] {
         assert!(
             ok_page.contains(action),
@@ -804,7 +810,7 @@ fn spaces_and_frontier_nav_and_form_session_token_enforce_operator_rbac() {
     let obs_tok = extract_hidden_token(&obs_html);
     let obs_form = format!("session_token={}", url_encode_simple(&obs_tok));
 
-    // POST /spaces with Operator token -> styled page with 15 hidden session_token inputs (5 action + 10 nav).
+    // POST /spaces with Operator token -> styled page with 18 hidden session_token inputs (5 action + 13 nav).
     let h = spawn_one_shot(Arc::clone(&server));
     let (sp_st, sp_page) = send_http(
         addr,
@@ -817,14 +823,17 @@ fn spaces_and_frontier_nav_and_form_session_token_enforce_operator_rbac() {
     assert_eq!(sp_st, 200);
     assert!(sp_page.contains("href=\"/assets/app.css\""));
     assert!(sp_page.contains("Operator session active"));
-    assert_eq!(sp_page.matches(&tok_input).count(), 15);
+    assert_eq!(sp_page.matches(&tok_input).count(), 18);
     for action in [
+        "action=\"/workspace\"",
         "action=\"/review\"",
         "action=\"/contracts\"",
         "action=\"/repro\"",
         "action=\"/twin\"",
         "action=\"/speculate\"",
         "action=\"/checkers\"",
+        "action=\"/envelopes\"",
+        "action=\"/evolution\"",
     ] {
         assert!(sp_page.contains(action), "missing {action} on /spaces");
     }
@@ -874,9 +883,9 @@ fn spaces_and_frontier_nav_and_form_session_token_enforce_operator_rbac() {
     assert!(sp_ok_page.contains("href=\"/assets/app.css\""));
     assert!(sp_ok_page.contains("Operator session active"));
     assert!(sp_ok_page.contains("requires connected srxd daemon"));
-    assert_eq!(sp_ok_page.matches(&tok_input).count(), 15);
+    assert_eq!(sp_ok_page.matches(&tok_input).count(), 18);
 
-    // POST /frontier with Operator token -> styled page with 13 hidden session_token inputs (3 action + 10 nav).
+    // POST /frontier with Operator token -> styled page with 16 hidden session_token inputs (3 action + 13 nav).
     let h = spawn_one_shot(Arc::clone(&server));
     let (fr_st, fr_page) = send_http(
         addr,
@@ -889,14 +898,17 @@ fn spaces_and_frontier_nav_and_form_session_token_enforce_operator_rbac() {
     assert_eq!(fr_st, 200);
     assert!(fr_page.contains("href=\"/assets/app.css\""));
     assert!(fr_page.contains("Operator session active"));
-    assert_eq!(fr_page.matches(&tok_input).count(), 13);
+    assert_eq!(fr_page.matches(&tok_input).count(), 16);
     for action in [
+        "action=\"/workspace\"",
         "action=\"/review\"",
         "action=\"/contracts\"",
         "action=\"/repro\"",
         "action=\"/twin\"",
         "action=\"/speculate\"",
         "action=\"/checkers\"",
+        "action=\"/envelopes\"",
+        "action=\"/evolution\"",
     ] {
         assert!(fr_page.contains(action), "missing {action} on /frontier");
     }
@@ -946,7 +958,7 @@ fn spaces_and_frontier_nav_and_form_session_token_enforce_operator_rbac() {
     assert!(fr_ok_page.contains("href=\"/assets/app.css\""));
     assert!(fr_ok_page.contains("Operator session active"));
     assert!(fr_ok_page.contains("requires connected srxd daemon"));
-    assert_eq!(fr_ok_page.matches(&tok_input).count(), 13);
+    assert_eq!(fr_ok_page.matches(&tok_input).count(), 16);
 }
 
 #[test]
@@ -1100,6 +1112,10 @@ fn review_and_contract_renderers_use_unified_sharbh_dark_theme_shell() {
             "missing site-header on {label}"
         );
         assert!(
+            html.contains("href=\"/workspace\""),
+            "missing /workspace nav link on {label}"
+        );
+        assert!(
             html.contains("href=\"/repro\""),
             "missing /repro nav link on {label}"
         );
@@ -1114,6 +1130,14 @@ fn review_and_contract_renderers_use_unified_sharbh_dark_theme_shell() {
         assert!(
             html.contains("href=\"/checkers\""),
             "missing /checkers nav link on {label}"
+        );
+        assert!(
+            html.contains("href=\"/envelopes\""),
+            "missing /envelopes nav link on {label}"
+        );
+        assert!(
+            html.contains("href=\"/evolution\""),
+            "missing /evolution nav link on {label}"
         );
         assert!(
             html.contains("class=\"footer\""),
@@ -1191,6 +1215,10 @@ fn repro_renderers_use_unified_sharbh_dark_theme_shell() {
             "missing site-header on {label}"
         );
         assert!(
+            html.contains("href=\"/workspace\""),
+            "missing /workspace nav link on {label}"
+        );
+        assert!(
             html.contains("href=\"/repro\""),
             "missing /repro nav link on {label}"
         );
@@ -1205,6 +1233,14 @@ fn repro_renderers_use_unified_sharbh_dark_theme_shell() {
         assert!(
             html.contains("href=\"/checkers\""),
             "missing /checkers nav link on {label}"
+        );
+        assert!(
+            html.contains("href=\"/envelopes\""),
+            "missing /envelopes nav link on {label}"
+        );
+        assert!(
+            html.contains("href=\"/evolution\""),
+            "missing /evolution nav link on {label}"
         );
         assert!(
             html.contains("class=\"footer\""),
@@ -1325,7 +1361,7 @@ fn workspace_nav_and_rfc_post_handoff_authenticate_review_contracts_repro() {
     let server = Arc::new(WebServer::bind(cfg).unwrap_or_else(|e| panic!("bind failed: {e}")));
     let addr = server.local_addr();
 
-    // 1. /pair/local returns 200 with zero Set-Cookie and renders all 6 Workspace POST nav forms.
+    // 1. /pair/local returns 200 with zero Set-Cookie and renders all 12 Workspace POST nav forms.
     let h = spawn_one_shot(Arc::clone(&server));
     let (pair_st, pair_hdrs, op_html) =
         send_http_raw_with_headers(addr, "POST", "/pair/local", &[], "");
@@ -1336,12 +1372,15 @@ fn workspace_nav_and_rfc_post_handoff_authenticate_review_contracts_repro() {
         "action=\"/browser\"",
         "action=\"/spaces\"",
         "action=\"/frontier\"",
+        "action=\"/workspace\"",
         "action=\"/review\"",
         "action=\"/contracts\"",
         "action=\"/repro\"",
         "action=\"/twin\"",
         "action=\"/speculate\"",
         "action=\"/checkers\"",
+        "action=\"/envelopes\"",
+        "action=\"/evolution\"",
     ] {
         assert!(
             op_html.contains(action),
@@ -1353,12 +1392,15 @@ fn workspace_nav_and_rfc_post_handoff_authenticate_review_contracts_repro() {
 
     // 2. Unauthenticated and invalid POSTs fail closed with 401 and no Set-Cookie.
     for path in [
+        "/workspace",
         "/review",
         "/contracts",
         "/repro",
         "/twin",
         "/speculate",
         "/checkers",
+        "/envelopes",
+        "/evolution",
     ] {
         for body in ["", "session_token=invalid-token"] {
             let h = spawn_one_shot(Arc::clone(&server));
@@ -1377,12 +1419,15 @@ fn workspace_nav_and_rfc_post_handoff_authenticate_review_contracts_repro() {
 
     // 3. Valid Operator form POST redirects via 303 with HttpOnly SameSite=Strict cookie.
     for (path, heading) in [
+        ("/workspace", "Sharbh Workspace"),
         ("/review", "Sharbh Review Queue"),
         ("/contracts", "Cross-Repo Contracts"),
         ("/repro", "Incident Replays"),
         ("/twin", "Live Incident Twins"),
         ("/speculate", "Speculative Draft"),
         ("/checkers", "Lane 1 Checkers"),
+        ("/envelopes", "Delegated Policy Envelopes"),
+        ("/evolution", "Off-Box LoRA &amp; Evolution"),
     ] {
         let h = spawn_one_shot(Arc::clone(&server));
         let (st, hdrs, _) = send_http_raw_with_headers(
@@ -1488,13 +1533,19 @@ fn workspace_nav_and_rfc_post_handoff_authenticate_review_contracts_repro() {
     assert!(obs_twin_body.contains("Read-only session: stop actions are disabled."));
     assert!(!obs_twin_body.contains("<form method=\"post\""));
 
-    // 6. Observer handoff succeeds into read-only /speculate and /checkers views with zero POST forms.
+    // 6. Observer handoff succeeds into read-only /workspace, /speculate, /checkers, /envelopes, and /evolution views with zero POST forms.
     for (path, expected) in [
+        (
+            "/workspace",
+            "Read-only session: chat mutations are disabled.",
+        ),
         (
             "/speculate",
             "Read-only session: open, discard, and freeze actions are disabled.",
         ),
         ("/checkers", "Lane 1 Checkers"),
+        ("/envelopes", "Delegated Policy Envelopes"),
+        ("/evolution", "Off-Box LoRA &amp; Evolution"),
     ] {
         let h = spawn_one_shot(Arc::clone(&server));
         let (post_st, hdrs, _) = send_http_raw_with_headers(

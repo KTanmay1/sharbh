@@ -29286,6 +29286,13 @@ fn handle_workspace_post(
     if let Err(err) = check_same_origin_post(&req.headers) {
         return HttpResponse::err_html(cfg.egress, &err);
     }
+    let form = parse_form(&req.body);
+    if form.contains_key("session_token")
+        && !form.contains_key("prompt")
+        && bearer_token(&req.headers).is_none()
+    {
+        return handle_rfc_nav_post("/workspace", req, cfg, auth, now_ns);
+    }
     let (_token, session, _used_bearer) = match resolve_review_session(req, auth, now_ns) {
         Ok(res) => res,
         Err(err) => return HttpResponse::err_html(cfg.egress, &err),
@@ -29296,7 +29303,6 @@ fn handle_workspace_post(
             &WebError::Forbidden("Only Operator sessions can send workspace prompts.".to_owned()),
         );
     }
-    let form = parse_form(&req.body);
     let requested_sid = match form.get("session_id").map(String::as_str) {
         Some(raw) if !raw.trim().is_empty() => match validate_chat_session_id_query(raw) {
             Ok(id) => Some(id),
