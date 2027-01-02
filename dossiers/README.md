@@ -7,8 +7,8 @@
 * **Standard:** ASD-STE100 Issue 9 (Simplified Technical English)
 * **Canonical Verdict Taxonomy (`AGENTS.md`):** `Supersede` | `Foundation` | `Interop` | `Disqualified`
 <!-- srx:sync:start:design_index_stats -->
-* **Total Tool Dossiers:** 1240 (7 manual source-level audits + 1233 track dossiers)
-* **Verdict Breakdown:** `Supersede`: 277 | `Foundation`: 66 | `Interop`: 764 | `Disqualified`: 133
+* **Total Tool Dossiers:** 1248 (7 manual source-level audits + 1241 track dossiers)
+* **Verdict Breakdown:** `Supersede`: 277 | `Foundation`: 67 | `Interop`: 770 | `Disqualified`: 134
 * **Roadmap Partition:** `21 + 8 + 5 + 10 = 44` crates (`v0.1.0` through `v1.0.0`)
 * **Core Artifacts:** 15 principles | 10 crate specs | 57 ADRs | 38 feature docs (34 subsystem) | 644 papers
 <!-- srx:sync:end:design_index_stats -->
@@ -1451,3 +1451,11 @@ These audits inspect ephemeral Room A snapshots outside the workspace per [desig
 | autocxx | [autocxx](./autocxx/README.md) | Open-source, **Apache-2.0** and **MIT** *(Archived Google C++/Rust bindgen+cxx generator; Clang 22 broken #1509)* | **Disqualified** |
 | cargo-shear | [cargo-shear](./cargo-shear/README.md) | Open-source, **MIT** *(Fast AST unused/misplaced Cargo dependency and unlinked-file linter; edition 2024, v1.14.1)* | **Interop** |
 | cargo-supply-chain | [cargo-supply-chain](./cargo-supply-chain/README.md) | Open-source, **Apache-2.0**, **MIT**, and **Zlib** *(Rust Secure Code WG crates.io publisher auditor; v0.3.9)* | **Interop** |
+| cargo-hakari | [cargo-hakari](./cargo-hakari/README.md) | Open-source, **Apache-2.0** and **MIT** *(guppy-rs workspace-hack feature unifier; edition 2024, 0.9.40)* | **Interop** |
+| cargo-cache | [cargo-cache](./cargo-cache/README.md) | Open-source, **Apache-2.0** and **MIT** *(Legacy ~/.cargo/ cleaner quiet since 2023-06-04; fails Edition 2024 #146)* | **Interop** |
+| cargo-deb | [cargo-deb](./cargo-deb/README.md) | Open-source, **MIT** *(Cargo-to-.deb Debian/Ubuntu packager; edition 2024, v3.8.0, $auto deps)* | **Interop** |
+| cargo-cyclonedx | [cargo-cyclonedx](./cargo-cyclonedx/README.md) | Open-source, **Apache-2.0** and **Apache-2.0 AND MIT** *(OWASP CycloneDX Rust SBOM generator; 0.5.10, github-attestations)* | **Interop** |
+| containers-image | [containers-image](./containers-image/README.md) | Open-source, **Apache-2.0** *(Archived Go container transport lib; moved to containers/container-libs)* | **Disqualified** |
+| rust-oci-client | [rust-oci-client](./rust-oci-client/README.md) | Open-source, **Apache-2.0** *(CNCF ORAS Rust OCI client; pin >= v0.20.0, 2 2026 GHSAs, alias krustlet/oci-distribution)* | **Foundation** |
+| wac | [wac](./wac/README.md) | Open-source, **Apache-2.0 WITH LLVM-exception** *(Bytecode Alliance WebAssembly Composition CLI; v0.12.1)* | **Interop** |
+| diplomat | [diplomat](./diplomat/README.md) | Open-source, **Apache-2.0** and **MIT** *(Permissive multi-language Rust FFI generator; v0.18.0, LICENSE verified)* | **Interop** |

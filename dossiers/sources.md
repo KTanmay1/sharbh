@@ -355,6 +355,7 @@ Map alternate, renamed, sub-repo, and grouped entries to canonical Sharbh dossie
 | `passcod/cargo-watch` | [cargo-watch](./cargo-watch/README.md) | Transferred to `watchexec/cargo-watch` (verified 2027-01-01) |
 | `servo/rust-bindgen` | [bindgen](./bindgen/README.md) | Transferred to `rust-lang/rust-bindgen` (verified 2027-01-01) |
 | `containers/oci-spec-rs` | [oci-spec-rs](./oci-spec-rs/README.md) | Transferred to `youki-dev/oci-spec-rs` (verified 2027-01-01) |
+| `krustlet/oci-distribution` | [rust-oci-client](./rust-oci-client/README.md) | Transferred to `oras-project/rust-oci-client` (verified 2027-01-02) |
 
 ---
 
