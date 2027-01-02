@@ -6491,16 +6491,31 @@ impl DriveRunner {
         secret_doc.dirty = true;
         ws.open_docs.insert("secret.txt".to_owned(), secret_doc);
 
+        // A new window owns no journal entry. The journal directory is private to this run, so
+        // the quit-path lock budget of the desktop application is sufficient.
+        let owned_before = BTreeSet::new();
         let saved = ws
-            .save_hot_exit(&hot_dir, "/profile/drive", 1_700_000_000_000)
+            .save_hot_exit(
+                &hot_dir,
+                "/profile/drive",
+                1_700_000_000_000,
+                &owned_before,
+                std::time::Duration::from_millis(500),
+            )
             .map_err(|e| DriveError::Surface(format!("vs72 save: {e}")))?;
+        // The window must journal the clean draft only. A busy lock or a journaled secret fails.
+        let saved_clean_only = matches!(
+            &saved,
+            srx_ui::workspace::HotExitSaveOutcome::Written(paths)
+                if paths.len() == 1 && paths.contains("clean.rs")
+        );
         let mut restored = srx_ui::WorkspaceWorkbenchState::new(Some(base.clone()));
         let restored_count = restored
             .restore_hot_exit(&hot_dir)
             .map_err(|e| DriveError::Surface(format!("vs72 restore: {e}")))?;
 
         let dirty_recovered =
-            saved == 1 && restored_count == 1 && restored.open_docs.contains_key("clean.rs");
+            saved_clean_only && restored_count == 1 && restored.open_docs.contains_key("clean.rs");
         let secret_omitted = !restored.open_docs.contains_key("secret.txt");
         let _ = std::fs::remove_dir_all(&base);
         let passed = dirty_recovered && secret_omitted;
