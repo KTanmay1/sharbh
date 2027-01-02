@@ -3239,6 +3239,22 @@ fn route_rest(req: &HttpRequest) -> Option<(u16, Vec<u8>)> {
             })
             .unwrap_or_default(),
         )),
+        ("GET", "/api/v1/host-discovery/usage") => Some((
+            srx_proto::CMD_HOST_USAGE_ROLLUP,
+            serde_json::to_vec(&srx_proto::HostUsageRollupReq {
+                force_rescan: false,
+                surface_kind: Some("relay".to_owned()),
+            })
+            .unwrap_or_default(),
+        )),
+        ("POST", "/api/v1/host-discovery/usage/rescan") => Some((
+            srx_proto::CMD_HOST_USAGE_ROLLUP,
+            serde_json::to_vec(&srx_proto::HostUsageRollupReq {
+                force_rescan: true,
+                surface_kind: Some("relay".to_owned()),
+            })
+            .unwrap_or_default(),
+        )),
         ("POST", "/api/v1/config/explain") => {
             if req.body.is_empty() {
                 Some((srx_proto::CMD_CONFIG_EXPLAIN, b"{}".to_vec()))
@@ -4951,7 +4967,10 @@ async fn daemon_rpc_with_ext(
             &sock,
             SocketPlane::Client,
             srx_proto::CapFlags::PTY_CURSOR_V1.bits(),
-            &[srx_proto::EXT_CAP_HOST_DISCOVERY_V1],
+            &[
+                srx_proto::EXT_CAP_HOST_DISCOVERY_V1,
+                srx_proto::EXT_CAP_HOST_USAGE_ROLLUP_V1,
+            ],
         )
         .map_err(|e| RelayError::Io(format!("srxd connect failed: {e}")))?;
         if matches!(
@@ -4961,6 +4980,13 @@ async fn daemon_rpc_with_ext(
         {
             return Err(RelayError::ConfigInvalid {
                 detail: "connected srxd does not advertise host_discovery_v1".to_owned(),
+            });
+        }
+        if kind == srx_proto::CMD_HOST_USAGE_ROLLUP
+            && !client.has_ext_cap(srx_proto::EXT_CAP_HOST_USAGE_ROLLUP_V1)
+        {
+            return Err(RelayError::ConfigInvalid {
+                detail: "connected srxd does not advertise host_usage_rollup_v1".to_owned(),
             });
         }
         if kind == CMD_SESSION_READ_V2
@@ -8508,10 +8534,42 @@ mod opencode_tests {
             Some(srx_proto::CMD_CONFIG_EXPLAIN)
         );
 
+        let usage_req = route_rest(&make_req(
+            "GET",
+            "/api/v1/host-discovery/usage",
+            Vec::new(),
+        ));
+        assert_eq!(
+            usage_req.as_ref().map(|(c, _)| *c),
+            Some(srx_proto::CMD_HOST_USAGE_ROLLUP)
+        );
+        let usage_body: Option<srx_proto::HostUsageRollupReq> =
+            usage_req.and_then(|(_, b)| serde_json::from_slice(&b).ok());
+        assert_eq!(usage_body.as_ref().map(|r| r.force_rescan), Some(false));
+        assert_eq!(
+            usage_body.as_ref().and_then(|r| r.surface_kind.as_deref()),
+            Some("relay")
+        );
+
+        let usage_rescan = route_rest(&make_req(
+            "POST",
+            "/api/v1/host-discovery/usage/rescan",
+            Vec::new(),
+        ));
+        assert_eq!(
+            usage_rescan.as_ref().map(|(c, _)| *c),
+            Some(srx_proto::CMD_HOST_USAGE_ROLLUP)
+        );
+        let usage_rescan_body: Option<srx_proto::HostUsageRollupReq> =
+            usage_rescan.and_then(|(_, b)| serde_json::from_slice(&b).ok());
+        assert_eq!(usage_rescan_body.as_ref().map(|r| r.force_rescan), Some(true));
+
         for blocked in [
             "/api/v1/host-discovery",
             "/api/v1/host-discovery/status",
             "/api/v1/host-discovery//status",
+            "/api/v1/host-discovery/usage",
+            "/api/v1/host-discovery/usage/rescan",
             "/API/V1/HOST-DISCOVERY/STATUS",
             "/api/v1/config/explain",
             "/api/v1/config//explain",
@@ -8524,6 +8582,11 @@ mod opencode_tests {
         assert!(!is_kiosk_readonly_post(&make_req(
             "POST",
             "/api/v1/host-discovery/rescan",
+            b"{}".to_vec()
+        )));
+        assert!(!is_kiosk_readonly_post(&make_req(
+            "POST",
+            "/api/v1/host-discovery/usage/rescan",
             b"{}".to_vec()
         )));
         assert!(!is_kiosk_readonly_post(&make_req(

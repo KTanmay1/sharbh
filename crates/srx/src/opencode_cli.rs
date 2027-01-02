@@ -1970,9 +1970,54 @@ pub fn run_auth(action: AuthAction) -> Result<(), String> {
                     "\nQuick start: start Ollama/llama-server locally, or run `srx auth activate <fp> --ring personal`."
                 );
             }
+            if let Some(rollup) =
+                client::fetch_host_usage_rollup(&dir, list_rescan, Some("cli"))
+                    .ok()
+                    .flatten()
+            {
+                println!();
+                for line in format_host_usage_rollup_lines(&rollup) {
+                    println!("{line}");
+                }
+            }
         }
     }
     Ok(())
+}
+
+pub(crate) fn format_host_usage_rollup_lines(rollup: &srx_proto::HostUsageRollupResp) -> Vec<String> {
+    if !rollup.enabled {
+        return vec![
+            "Offline session usage rollups disabled (opt in via [host_discovery].allow_session_usage_scan = true).".to_owned(),
+        ];
+    }
+    let mut lines = vec![format!(
+        "Offline Usage Rollups (Estimated, epoch={}, files={}):",
+        rollup.rollup_epoch, rollup.files_tracked
+    )];
+    if rollup.providers.is_empty() {
+        lines.push("  (no local Claude Code or Codex CLI JSONL usage found)".to_owned());
+        return lines;
+    }
+    for p in &rollup.providers {
+        let prov = srx_proto::sanitize_discovery_text(&p.provider, 64);
+        let src = srx_proto::sanitize_discovery_text(&p.source_kind, 64);
+        lines.push(format!(
+            "  {prov} ({src}) | reqs={} | total_in={} total_out={} cache_r={} cache_w={} | today={}/{} 7d={}/{} 30d={}/{}",
+            p.request_count,
+            p.input_tokens,
+            p.output_tokens,
+            p.cache_read_tokens,
+            p.cache_write_tokens,
+            p.today_input_tokens,
+            p.today_output_tokens,
+            p.last_7d_input_tokens,
+            p.last_7d_output_tokens,
+            p.last_30d_input_tokens,
+            p.last_30d_output_tokens,
+        ));
+    }
+    lines
 }
 
 fn build_machine_env_sync_args(
@@ -6015,6 +6060,50 @@ mod tests {
         assert_eq!(delta.len(), 1);
         assert_eq!(delta[0].1.env_key, "DEEPSEEK_API_KEY");
         Ok(())
+    }
+
+    #[test]
+    fn host_discovery_usage_rollup_formatting() {
+        let disabled = super::format_host_usage_rollup_lines(&srx_proto::HostUsageRollupResp::disabled());
+        assert_eq!(disabled.len(), 1);
+        assert!(disabled[0].contains("allow_session_usage_scan = true"));
+
+        let enabled = srx_proto::HostUsageRollupResp {
+            enabled: true,
+            rollup_epoch: 2,
+            scan_ms: 3,
+            files_tracked: 1,
+            bytes_read_total: 512,
+            symlink_skips: 0,
+            truncated_files: 0,
+            providers: vec![srx_proto::OfflineProviderRollupDto {
+                provider: "anthropic".to_owned(),
+                source_kind: "claude_jsonl".to_owned(),
+                accuracy: srx_proto::UsageAccuracy::Estimated,
+                files_scanned: 1,
+                lines_parsed: 4,
+                lines_skipped: 0,
+                input_tokens: 100,
+                output_tokens: 25,
+                cache_read_tokens: 10,
+                cache_write_tokens: 5,
+                reasoning_tokens: 0,
+                request_count: 2,
+                today_input_tokens: 40,
+                today_output_tokens: 10,
+                last_7d_input_tokens: 80,
+                last_7d_output_tokens: 20,
+                last_30d_input_tokens: 100,
+                last_30d_output_tokens: 25,
+                last_event_epoch_ms: None,
+            }],
+            models: Vec::new(),
+        };
+        let lines = super::format_host_usage_rollup_lines(&enabled);
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("Estimated"));
+        assert!(lines[1].contains("anthropic (claude_jsonl)"));
+        assert!(lines[1].contains("today=40/10"));
     }
 
     #[test]

@@ -387,6 +387,57 @@ pub fn fetch_config_explain(
     Ok(Some(resp))
 }
 
+/// Queries `CMD_HOST_USAGE_ROLLUP` (`0x0383`) when `srxd` advertises `EXT_CAP_HOST_USAGE_ROLLUP_V1`.
+/// Returns `Ok(None)` when connected to an older daemon that omits the extension token.
+#[cfg(unix)]
+pub fn fetch_host_usage_rollup(
+    state_dir: &Path,
+    force_rescan: bool,
+    surface_kind: Option<&str>,
+) -> Result<Option<srx_proto::HostUsageRollupResp>, RpcClientError> {
+    validate_state_dir_for_rpc(state_dir).map_err(|message| RpcClientError {
+        code: Some("invalid_path".to_owned()),
+        message,
+    })?;
+    let sock = state_dir.join("client.sock");
+    validate_socket_path(&sock).map_err(|message| RpcClientError {
+        code: Some("invalid_path".to_owned()),
+        message,
+    })?;
+    let mut client = LocalRpcClient::connect_with_ext_caps(
+        &sock,
+        SocketPlane::Client,
+        0,
+        &[srx_proto::EXT_CAP_HOST_USAGE_ROLLUP_V1],
+    )
+    .map_err(|e| RpcClientError {
+        code: None,
+        message: format!(
+            "cannot connect to srxd at {} ({e}); run `srx daemon start`",
+            sock.display()
+        ),
+    })?;
+    if !client.has_ext_cap(srx_proto::EXT_CAP_HOST_USAGE_ROLLUP_V1) {
+        return Ok(None);
+    }
+    let req = srx_proto::HostUsageRollupReq {
+        force_rescan,
+        surface_kind: surface_kind.map(str::to_owned),
+    };
+    let body = serde_json::to_vec(&req).map_err(|e| RpcClientError {
+        code: Some("bad_request".to_owned()),
+        message: e.to_string(),
+    })?;
+    let bytes = client
+        .call_raw(srx_proto::rpc_kind::CMD_HOST_USAGE_ROLLUP, body)
+        .map_err(parse_proto_error)?;
+    let resp = serde_json::from_slice(&bytes).map_err(|e| RpcClientError {
+        code: Some("bad_response".to_owned()),
+        message: e.to_string(),
+    })?;
+    Ok(Some(resp))
+}
+
 #[cfg(not(unix))]
 pub fn fetch_host_discovery_status(
     _state_dir: &Path,
@@ -401,6 +452,15 @@ pub fn fetch_config_explain(
     _state_dir: &Path,
     _keys: Vec<String>,
 ) -> Result<Option<srx_proto::ConfigExplainResp>, RpcClientError> {
+    Ok(None)
+}
+
+#[cfg(not(unix))]
+pub fn fetch_host_usage_rollup(
+    _state_dir: &Path,
+    _force_rescan: bool,
+    _surface_kind: Option<&str>,
+) -> Result<Option<srx_proto::HostUsageRollupResp>, RpcClientError> {
     Ok(None)
 }
 
