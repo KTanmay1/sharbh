@@ -2237,6 +2237,20 @@ fn bound_command_output(mut text: String, max_output_bytes: usize, non_utf8: boo
     format!("{}\n{text}", notes.join("\n"))
 }
 
+/// Appends one truthful line when the model answer stopped at the output token
+/// limit. The partial answer stays, so the turn still reports success; the line
+/// names the limit and the next step, in the style of the turn-limit notices.
+/// An empty answer gets no line, so the empty-text path stays unchanged.
+fn append_output_limit_notice(answer: String, max_output_tokens: u32) -> String {
+    if answer.trim().is_empty() {
+        return answer;
+    }
+    let note = format!(
+        "The answer reached the output limit ({max_output_tokens} tokens), so it may be incomplete. Send another prompt to continue."
+    );
+    format!("{answer}\n\n{note}")
+}
+
 /// Direct-exec sandboxed [`CommandRunner`] (zero `sh -c` / `cmd.exe /c`, rejects `.bat`/`.cmd`/`.ps1`).
 pub struct OsCommandRunner;
 
@@ -5041,7 +5055,7 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
             cache_miss_reason: None,
             estimated_usd_micros: 0,
         };
-        let (assistant_text, usage, extraction) = loop {
+        let (assistant_text, usage, extraction, finish) = loop {
             let (text, attempt_usage, finish) = match self
                 .stream_with_overflow_retries(turn, cut_attempt, cancel.clone(), events, on_event)
                 .await
@@ -5098,10 +5112,19 @@ impl<T: LlmTransport> AgentLoopRunner<T> {
                     spent_usd_micros: turn_usage.estimated_usd_micros,
                 });
             }
-            break (text, turn_usage, extraction);
+            break (text, turn_usage, extraction, finish);
         };
 
         let calls = extraction.calls;
+        // A final text answer cut at the output token limit keeps the partial text
+        // and gains one truthful notice. A reply with tool calls is not a final
+        // answer yet, so it stays untouched (#2156).
+        let assistant_text =
+            if calls.is_empty() && matches!(finish, srx_proto::FinishReason::Length) {
+                append_output_limit_notice(assistant_text, self.config.max_output_tokens)
+            } else {
+                assistant_text
+            };
         let assistant_lane = TaintLane::LaneB.max(self.taint.lane());
         let assistant_rank = TrustRank::ToolOutput.min(self.taint.min_rank());
         let assistant_entry = if assistant_lane == TaintLane::LaneC {
@@ -8608,6 +8631,36 @@ mod cut_tool_call_tests {
         // envelope; a reply cut mid-call looks like a truncated envelope.
         let txt = "{\"tool_calls\": [ { \"id\": \"call_1\", \"name\": \"shell\", \"arguments\": { \"command\": \"ca";
         assert!(reply_is_cut_tool_call(txt, srx_proto::FinishReason::Length));
+    }
+
+    #[test]
+    fn output_limit_notice_keeps_answer_and_names_the_limit() {
+        // #2156: a delivered answer cut at the output token limit keeps its text
+        // and gains one truthful line naming the limit and the next step.
+        let out = append_output_limit_notice("partial answer".to_owned(), 4096);
+        assert!(
+            out.starts_with("partial answer"),
+            "answer text stays: {out}"
+        );
+        assert!(
+            out.contains("reached the output limit (4096 tokens)"),
+            "names limit: {out}"
+        );
+        assert!(
+            out.contains("Send another prompt to continue."),
+            "names next step: {out}"
+        );
+        assert!(
+            !out.contains("failed"),
+            "a delivered answer is not a failure: {out}"
+        );
+    }
+
+    #[test]
+    fn output_limit_notice_leaves_an_empty_answer_unchanged() {
+        // An empty answer is the empty-text case, not a cut answer, so no notice.
+        assert_eq!(append_output_limit_notice(String::new(), 4096), "");
+        assert_eq!(append_output_limit_notice("   ".to_owned(), 256), "   ");
     }
 
     #[test]
