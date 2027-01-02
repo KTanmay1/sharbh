@@ -313,7 +313,7 @@ pub(crate) fn compute_minimap_buckets(
             {
                 gutter = Some(mark);
             }
-            if (line_idx - start_line) % sample_step == 0
+            if (line_idx - start_line).is_multiple_of(sample_step)
                 && let Some(range) = doc.buffer.line_byte_range(line_idx as u64)
             {
                 let text = doc.buffer.slice_utf8(range).unwrap_or_default();
