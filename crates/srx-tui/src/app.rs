@@ -1884,9 +1884,10 @@ impl TuiApp {
 
     /// Applies an opt-in offline usage rollup snapshot monotonically by `rollup_epoch` or `enabled` change.
     pub fn apply_host_usage_rollup(&mut self, resp: srx_proto::HostUsageRollupResp) -> bool {
-        let should_apply = self.host_usage_rollup.as_ref().is_none_or(|cur| {
-            cur.enabled != resp.enabled || resp.rollup_epoch >= cur.rollup_epoch
-        });
+        let should_apply = self
+            .host_usage_rollup
+            .as_ref()
+            .is_none_or(|cur| cur.enabled != resp.enabled || resp.rollup_epoch >= cur.rollup_epoch);
         if !should_apply {
             return false;
         }
@@ -1981,9 +1982,8 @@ impl TuiApp {
                     rollup.rollup_epoch, rollup.files_tracked
                 ));
                 if rollup.providers.is_empty() {
-                    lines.push(
-                        "  (no local Claude Code or Codex CLI JSONL usage found)".to_owned(),
-                    );
+                    lines
+                        .push("  (no local Claude Code or Codex CLI JSONL usage found)".to_owned());
                 } else {
                     for p in &rollup.providers {
                         lines.push(format!(
@@ -4335,9 +4335,11 @@ foreground = "#f0f0f8"
 
         assert!(app.apply_host_usage_rollup(srx_proto::HostUsageRollupResp::disabled()));
         let disabled_lines = app.format_host_discovery_summary_lines();
-        assert!(disabled_lines
-            .iter()
-            .any(|l| l.contains("allow_session_usage_scan = true")));
+        assert!(
+            disabled_lines
+                .iter()
+                .any(|l| l.contains("allow_session_usage_scan = true"))
+        );
 
         let enabled_rollup = srx_proto::HostUsageRollupResp {
             enabled: true,
@@ -4375,11 +4377,15 @@ foreground = "#f0f0f8"
         stale.rollup_epoch = 4;
         assert!(!app.apply_host_usage_rollup(stale));
         let rollup_lines = app.format_host_discovery_summary_lines();
-        assert!(rollup_lines
-            .iter()
-            .any(|l| l.contains("Offline Usage Rollups (Estimated): epoch=5 files=1")));
-        assert!(rollup_lines
-            .iter()
-            .any(|l| l.contains("anthropic (claude_jsonl)") && l.contains("today=60/15")));
+        assert!(
+            rollup_lines
+                .iter()
+                .any(|l| l.contains("Offline Usage Rollups (Estimated): epoch=5 files=1"))
+        );
+        assert!(
+            rollup_lines
+                .iter()
+                .any(|l| l.contains("anthropic (claude_jsonl)") && l.contains("today=60/15"))
+        );
     }
 }

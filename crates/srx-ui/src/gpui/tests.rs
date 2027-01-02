@@ -19360,27 +19360,42 @@ fn zed_phase49_font_zoom_and_tab_cycle_shortcuts() -> Result<(), Box<dyn std::er
     view.open_workspace_file("src/b.rs")?;
     view.open_workspace_file("src/c.rs")?;
     assert_eq!(
-        view.workspace.active_doc.as_ref().map(|d| d.rel_path.as_str()),
+        view.workspace
+            .active_doc
+            .as_ref()
+            .map(|d| d.rel_path.as_str()),
         Some("src/c.rs")
     );
     assert!(view.handle_key_input_full("]", None, false, true, true, false));
     assert_eq!(
-        view.workspace.active_doc.as_ref().map(|d| d.rel_path.as_str()),
+        view.workspace
+            .active_doc
+            .as_ref()
+            .map(|d| d.rel_path.as_str()),
         Some("src/a.rs")
     );
     assert!(view.handle_key_input_full("]", None, false, true, true, false));
     assert_eq!(
-        view.workspace.active_doc.as_ref().map(|d| d.rel_path.as_str()),
+        view.workspace
+            .active_doc
+            .as_ref()
+            .map(|d| d.rel_path.as_str()),
         Some("src/b.rs")
     );
     assert!(view.handle_key_input_full("[", None, false, true, true, false));
     assert_eq!(
-        view.workspace.active_doc.as_ref().map(|d| d.rel_path.as_str()),
+        view.workspace
+            .active_doc
+            .as_ref()
+            .map(|d| d.rel_path.as_str()),
         Some("src/a.rs")
     );
     assert!(view.handle_key_input_full("[", None, false, true, true, false));
     assert_eq!(
-        view.workspace.active_doc.as_ref().map(|d| d.rel_path.as_str()),
+        view.workspace
+            .active_doc
+            .as_ref()
+            .map(|d| d.rel_path.as_str()),
         Some("src/c.rs")
     );
 

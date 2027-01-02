@@ -880,9 +880,10 @@ impl OpenCodeDeskState {
 
     /// Applies an opt-in offline usage rollup snapshot monotonically by `rollup_epoch` or `enabled` change.
     pub fn apply_host_usage_rollup(&mut self, resp: srx_proto::HostUsageRollupResp) -> bool {
-        let should_apply = self.host_usage_rollup.as_ref().is_none_or(|cur| {
-            cur.enabled != resp.enabled || resp.rollup_epoch >= cur.rollup_epoch
-        });
+        let should_apply = self
+            .host_usage_rollup
+            .as_ref()
+            .is_none_or(|cur| cur.enabled != resp.enabled || resp.rollup_epoch >= cur.rollup_epoch);
         if !should_apply {
             return false;
         }
@@ -2132,12 +2133,16 @@ mod tests {
         stale.rollup_epoch = 3;
         assert!(!desk.apply_host_usage_rollup(stale));
         let prov_rows = desk.settings_detail_rows(OpenCodeSettingsPage::Providers);
-        assert!(prov_rows
-            .iter()
-            .any(|r| r.contains("Offline Usage Rollups (Estimated): epoch=4 | files=1")));
-        assert!(prov_rows
-            .iter()
-            .any(|r| r.contains("openai (codex_jsonl)") && r.contains("today=90/30")));
+        assert!(
+            prov_rows
+                .iter()
+                .any(|r| r.contains("Offline Usage Rollups (Estimated): epoch=4 | files=1"))
+        );
+        assert!(
+            prov_rows
+                .iter()
+                .any(|r| r.contains("openai (codex_jsonl)") && r.contains("today=90/30"))
+        );
 
         let mentions = OpenCodeDeskState::parse_at_mentions("Check @src/lib.rs, and @README.md.");
         assert_eq!(mentions, vec!["src/lib.rs", "README.md"]);

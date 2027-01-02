@@ -1109,8 +1109,7 @@ pub fn render_code_pane(
                         if !this.shell.is_kiosk_tv() {
                             cx.stop_propagation();
                             if multi_pane_active {
-                                let res =
-                                    this.close_tab_in_split_pane(focused_pane_id, &rel_mid);
+                                let res = this.close_tab_in_split_pane(focused_pane_id, &rel_mid);
                                 this.apply_action_status(res);
                             } else {
                                 this.close_editor_tab(&rel_mid);

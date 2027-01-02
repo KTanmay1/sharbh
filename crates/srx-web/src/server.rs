@@ -20,12 +20,11 @@ use crate::daemon::{
     enqueue_daemon_proximity, explain_daemon_blob_target, explain_daemon_plugin,
     export_daemon_chat, fetch_daemon_collab_cursors, fetch_daemon_config_explain,
     fetch_daemon_delta_snapshot, fetch_daemon_host_discovery, fetch_daemon_host_usage_rollup,
-    fetch_daemon_pool_status,
-    fetch_daemon_quota_summary, fetch_daemon_usage, fetch_daemon_worktree_diff,
-    finish_daemon_worker, fork_daemon_delta_worktree, fork_daemon_session,
-    frontier_daemon_call_json, get_daemon_chat_session, get_daemon_plan_item, get_daemon_settings,
-    get_daemon_tasks_summary, get_daemon_webview_health, grant_daemon_mcp_tool,
-    handoff_daemon_thread, import_daemon_chat, interrupt_daemon_chat,
+    fetch_daemon_pool_status, fetch_daemon_quota_summary, fetch_daemon_usage,
+    fetch_daemon_worktree_diff, finish_daemon_worker, fork_daemon_delta_worktree,
+    fork_daemon_session, frontier_daemon_call_json, get_daemon_chat_session, get_daemon_plan_item,
+    get_daemon_settings, get_daemon_tasks_summary, get_daemon_webview_health,
+    grant_daemon_mcp_tool, handoff_daemon_thread, import_daemon_chat, interrupt_daemon_chat,
     invoke_daemon_plugin_slot_action, invoke_daemon_ptc_read_span, invoke_daemon_ptc_resume,
     invoke_daemon_ptc_rollback, invoke_daemon_ptc_status, kill_daemon_session,
     kill_daemon_subagent, link_daemon_identity_tv, list_daemon_chat_sessions_with_archived,
@@ -35843,8 +35842,11 @@ mod antigravity_workbench_tests {
 
         let (kiosk_get, _, _) = http_get(addr, "/api/v1/daemon/host-discovery", Some(&kiosk_tok));
         assert_eq!(kiosk_get, 403);
-        let (kiosk_usage_get, _, _) =
-            http_get(addr, "/api/v1/daemon/host-discovery/usage", Some(&kiosk_tok));
+        let (kiosk_usage_get, _, _) = http_get(
+            addr,
+            "/api/v1/daemon/host-discovery/usage",
+            Some(&kiosk_tok),
+        );
         assert_eq!(kiosk_usage_get, 403);
 
         let post_req = |path: &str, tok: &str, body: &str| -> u16 {
