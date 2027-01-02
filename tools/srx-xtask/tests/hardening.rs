@@ -44,7 +44,10 @@ fn seed_repo(root: &Path) {
         }
     }
     let _ = fs::write(root.join("VERSION"), "0.0.1\n");
-    let _ = fs::write(root.join("deny.toml"), "[licenses]\nallow = [\"MIT\"]\n");
+    let _ = fs::write(
+        root.join("deny.toml"),
+        "[licenses]\nallow = [\"MIT\"]\n\n[sources]\nallow-git = []\n",
+    );
     let _ = fs::write(root.join("clippy.toml"), "disallowed-methods = []\n");
     let _ = fs::write(
         root.join(".srx/clippy-std/clippy.toml"),
@@ -72,6 +75,10 @@ fn seed_repo(root: &Path) {
     let _ = fs::write(
         root.join(".srx/allowed_signers"),
         "sarvex@sharbh,sarvex.jatasra@gmail.com namespaces=\"file,git\" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEho9NXaCEGrhxrVVn6V+h+SkdGWmdD835KFNn+YcHVp\n",
+    );
+    let _ = fs::write(
+        root.join(".srx/ratchet.toml"),
+        "schema_version = 1\nrepo = \"sharbh\"\naggregation = \"dedup_union\"\n\n[manifests]\nlocked = []\nunlocked = []\n",
     );
     for hook in [
         "pre-commit",
@@ -165,6 +172,28 @@ fn validate_catches_multiline_toml_nested_scripts_commented_deny_and_unsafe_svg(
         "sarvex@sharbh namespaces=\"file,git\" ssh-ed25519 AAAA\n# private key leak\n",
     );
     assert!(validate::run(&r6).is_err());
+
+    // Missing .srx/ratchet.toml must fail closed.
+    let r7 = base.join("ratchet-missing");
+    seed_repo(&r7);
+    let _ = fs::remove_file(r7.join(".srx/ratchet.toml"));
+    assert!(validate::run(&r7).is_err());
+
+    // Symlinked .srx/ratchet.toml must fail closed.
+    #[cfg(unix)]
+    {
+        let r8 = base.join("ratchet-symlink");
+        seed_repo(&r8);
+        let real_ratchet = r8.join("real-ratchet.toml");
+        let _ = fs::write(
+            &real_ratchet,
+            "schema_version = 1\nrepo = \"sharbh\"\naggregation = \"dedup_union\"\n\n[manifests]\nlocked = []\nunlocked = []\n",
+        );
+        let link_path = r8.join(".srx/ratchet.toml");
+        let _ = fs::remove_file(&link_path);
+        let _ = std::os::unix::fs::symlink(&real_ratchet, &link_path);
+        assert!(validate::run(&r8).is_err());
+    }
 
     // Clean seeded repo passes.
     let ok = base.join("ok");

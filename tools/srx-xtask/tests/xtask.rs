@@ -43,7 +43,10 @@ fn seed_valid_repo(root: &Path) {
         }
     }
     let _ = fs::write(root.join("VERSION"), "0.0.1\n");
-    let _ = fs::write(root.join("deny.toml"), "[licenses]\nallow = [\"MIT\"]\n");
+    let _ = fs::write(
+        root.join("deny.toml"),
+        "[licenses]\nallow = [\"MIT\"]\n\n[sources]\nallow-git = []\n",
+    );
     let _ = fs::write(root.join("clippy.toml"), "disallowed-methods = []\n");
     let _ = fs::write(
         root.join(".srx/clippy-std/clippy.toml"),
@@ -67,6 +70,10 @@ fn seed_valid_repo(root: &Path) {
     let _ = fs::write(
         root.join(".srx/allowed_signers"),
         "sarvex@sharbh,sarvex.jatasra@gmail.com namespaces=\"file,git\" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEho9NXaCEGrhxrVVn6V+h+SkdGWmdD835KFNn+YcHVp\n",
+    );
+    let _ = fs::write(
+        root.join(".srx/ratchet.toml"),
+        "schema_version = 1\nrepo = \"sharbh\"\naggregation = \"dedup_union\"\n\n[manifests]\nlocked = []\nunlocked = []\n",
     );
     for hook in [
         "pre-commit",
@@ -1153,7 +1160,7 @@ fn validate_rejects_benches_scripts_cleanroom_assets_and_unsafe_drift() {
     let _ = fs::create_dir_all(dir.join(".github"));
     let _ = fs::write(
         dir.join(".github/CODEOWNERS"),
-        "/LICENSE @sarvex\n/NOTICE @sarvex\n/DCO @sarvex\n/TRADEMARKS.md @sarvex\n/REUSE.toml @sarvex\n/SECURITY.md @sarvex\n/GOVERNANCE.md @sarvex\n/.srx/allowed_signers @sarvex\n/.github/workflows/ @sarvex\n/vendor/ @sarvex\n**/build.rs @sarvex\n* @sarvex\n",
+        "/LICENSE @sarvex\n/NOTICE @sarvex\n/DCO @sarvex\n/TRADEMARKS.md @sarvex\n/REUSE.toml @sarvex\n/Cargo.lock @sarvex\n/SECURITY.md @sarvex\n/GOVERNANCE.md @sarvex\n/.srx/allowed_signers @sarvex\n/.srx/ratchet.toml @sarvex\n/.github/workflows/ @sarvex\n/vendor/ @sarvex\n**/build.rs @sarvex\n* @sarvex\n",
     );
     let _ = fs::write(
         dir.join("crates/srx-demo/Cargo.toml"),
