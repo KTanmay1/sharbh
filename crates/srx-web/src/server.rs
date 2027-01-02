@@ -1120,12 +1120,18 @@ fn handle_chat_sse_connection(
         .as_ref()
         .map(|d| {
             let skip = d.nodes.len().saturating_sub(MAX_CHAT_SSE_NODES);
-            d.nodes.iter().skip(skip).map(format_chat_sse_node).collect()
+            d.nodes
+                .iter()
+                .skip(skip)
+                .map(format_chat_sse_node)
+                .collect()
         })
         .unwrap_or_default();
-    let mut last_turn = opts
-        .after_turn
-        .or_else(|| detail.as_ref().and_then(|d| d.nodes.iter().map(|n| n.turn_index).max()));
+    let mut last_turn = opts.after_turn.or_else(|| {
+        detail
+            .as_ref()
+            .and_then(|d| d.nodes.iter().map(|n| n.turn_index).max())
+    });
 
     let snapshot = json!({
         "session_id": resolved_sid,
@@ -35514,7 +35520,8 @@ mod antigravity_workbench_tests {
         );
         assert_eq!(bad_sid, 400);
 
-        let (bare_plan, _, _) = http_post_form(addr, "/workspace", "prompt=%2Fplan", Some(&tok), &[]);
+        let (bare_plan, _, _) =
+            http_post_form(addr, "/workspace", "prompt=%2Fplan", Some(&tok), &[]);
         assert_eq!(bare_plan, 400);
 
         let (off_status, off_hdrs, off_body) = http_post_form(
@@ -35583,20 +35590,16 @@ mod antigravity_workbench_tests {
             http_get(addr, "/api/v1/chat/stream?max_events=999", Some(&tok));
         assert_eq!(bad_bounds_status, 400);
 
-        let (bad_follow, _, _) =
-            http_get(addr, "/api/v1/chat/stream?follow=2", Some(&tok));
+        let (bad_follow, _, _) = http_get(addr, "/api/v1/chat/stream?follow=2", Some(&tok));
         assert_eq!(bad_follow, 400);
 
-        let (bad_turn, _, _) =
-            http_get(addr, "/api/v1/chat/stream?after_turn=1000001", Some(&tok));
+        let (bad_turn, _, _) = http_get(addr, "/api/v1/chat/stream?after_turn=1000001", Some(&tok));
         assert_eq!(bad_turn, 400);
 
-        let (bad_poll, _, _) =
-            http_get(addr, "/api/v1/chat/stream?poll_ms=fast", Some(&tok));
+        let (bad_poll, _, _) = http_get(addr, "/api/v1/chat/stream?poll_ms=fast", Some(&tok));
         assert_eq!(bad_poll, 400);
 
-        let (bad_timeout, _, _) =
-            http_get(addr, "/api/v1/chat/stream?timeout_ms=soon", Some(&tok));
+        let (bad_timeout, _, _) = http_get(addr, "/api/v1/chat/stream?timeout_ms=soon", Some(&tok));
         assert_eq!(bad_timeout, 400);
 
         let (ok_status, ok_hdrs, ok_body) =
@@ -35729,8 +35732,8 @@ mod antigravity_workbench_tests {
                 terminal_session_id: None,
                 browser_profile_id: None,
             };
-            let make_node = |sid: &str, turn: u32, role: &str, content: &str| {
-                srx_proto::ChatNodeRecord {
+            let make_node =
+                |sid: &str, turn: u32, role: &str, content: &str| srx_proto::ChatNodeRecord {
                     node_id: format!("n-{turn}"),
                     session_id: sid.to_owned(),
                     turn_index: turn,
@@ -35742,8 +35745,7 @@ mod antigravity_workbench_tests {
                     tainted: false,
                     payload_cas_hex: "00".to_owned(),
                     created_ns: i64::from(turn),
-                }
-            };
+                };
 
             while !stop_c.load(Ordering::Acquire) {
                 let Ok((mut stream, _)) = listener.accept() else {
@@ -35919,8 +35921,12 @@ mod antigravity_workbench_tests {
         assert!(!btw_hdrs.to_ascii_lowercase().contains("set-cookie:"));
         assert!(btw_hdrs.to_ascii_lowercase().contains("script-src 'none'"));
         assert!(!btw_body.to_ascii_lowercase().contains("<script"));
-        assert!(btw_body.contains("/btw answer: Side answer &lt;script&gt;alert(1)&lt;/script&gt;"));
-        assert!(btw_body.contains("href=\"/api/v1/chat/stream?session_id=auto-sid-1&amp;follow=1\""));
+        assert!(
+            btw_body.contains("/btw answer: Side answer &lt;script&gt;alert(1)&lt;/script&gt;")
+        );
+        assert!(
+            btw_body.contains("href=\"/api/v1/chat/stream?session_id=auto-sid-1&amp;follow=1\"")
+        );
 
         // 4. follow=1 polls mock srxd and emits event: node for turn_index > 0, then event: done.
         let (sse_status, sse_hdrs, sse_body) = http_get(

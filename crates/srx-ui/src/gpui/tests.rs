@@ -19085,7 +19085,10 @@ fn rscode_phase2_multi_pane_split_editor_groups_tabs_and_kiosk_guards()
     // 2. Open b.rs into pane 2 (active_doc + active IDE group receive b.rs).
     view.open_tab_in_split_pane(p2, "b.rs")?;
     assert_eq!(
-        view.workspace.active_doc.as_ref().map(|d| d.rel_path.as_str()),
+        view.workspace
+            .active_doc
+            .as_ref()
+            .map(|d| d.rel_path.as_str()),
         Some("b.rs")
     );
     assert_eq!(
@@ -19114,12 +19117,18 @@ fn rscode_phase2_multi_pane_split_editor_groups_tabs_and_kiosk_guards()
     // 3. Focus switching syncs active_doc; focus_split_pane_at_line places caret.
     view.focus_split_pane(p1)?;
     assert_eq!(
-        view.workspace.active_doc.as_ref().map(|d| d.rel_path.as_str()),
+        view.workspace
+            .active_doc
+            .as_ref()
+            .map(|d| d.rel_path.as_str()),
         Some("a.rs")
     );
     view.focus_split_pane_at_line(p2, 2)?;
     assert_eq!(
-        view.workspace.active_doc.as_ref().map(|d| d.rel_path.as_str()),
+        view.workspace
+            .active_doc
+            .as_ref()
+            .map(|d| d.rel_path.as_str()),
         Some("b.rs")
     );
     assert_eq!(
@@ -19135,7 +19144,10 @@ fn rscode_phase2_multi_pane_split_editor_groups_tabs_and_kiosk_guards()
     assert_eq!(view.workspace.splits.root.pane_count(), 1);
     assert_eq!(view.workspace.splits.focused_pane_id, p1);
     assert_eq!(
-        view.workspace.active_doc.as_ref().map(|d| d.rel_path.as_str()),
+        view.workspace
+            .active_doc
+            .as_ref()
+            .map(|d| d.rel_path.as_str()),
         Some("a.rs")
     );
     assert!(view.closed_tabs.iter().any(|p| p == "b.rs"));

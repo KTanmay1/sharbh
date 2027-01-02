@@ -770,7 +770,11 @@ fn render_inactive_split_pane(
                         (r, style)
                     })
                     .collect();
-                let display = if text.is_empty() { " ".to_owned() } else { text };
+                let display = if text.is_empty() {
+                    " ".to_owned()
+                } else {
+                    text
+                };
                 rows = rows.child(
                     div()
                         .id(SharedString::from(format!(
@@ -871,7 +875,9 @@ fn render_split_node(
     match node {
         srx_kit::SplitNode::Leaf(pane) => {
             if pane.id == focused_pane_id {
-                focused_el.take().unwrap_or_else(|| div().into_any_element())
+                focused_el
+                    .take()
+                    .unwrap_or_else(|| div().into_any_element())
             } else {
                 render_inactive_split_pane(
                     view,
@@ -896,12 +902,7 @@ fn render_split_node(
             children,
         } => {
             let is_horizontal = *axis == srx_kit::PaneSplitAxis::Horizontal;
-            let mut container = div()
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .gap_1();
+            let mut container = div().flex().flex_1().min_w_0().min_h_0().gap_1();
             container = if is_horizontal {
                 container.flex_row()
             } else {
