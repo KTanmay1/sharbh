@@ -543,6 +543,38 @@ mod unix_cli_tests {
         assert_eq!(loop_json["converged"], true);
         assert_eq!(loop_json["ticks_executed"], 1);
 
+        // 6. Live SWARM_EVENT_SUBSCRIBE (0x013A) -> SWARM_EVENT_PUSH (0x013B) over UDS.
+        let bridge = srx_tui::DaemonBridge::new(state_dir.clone());
+        let pushed = bridge
+            .subscribe_swarm_events(
+                &srx_proto::SwarmEventSubscribeRequest {
+                    run_id: None,
+                    max_events: 32,
+                },
+                Duration::from_millis(300),
+            )
+            .unwrap_or_else(|e| panic!("subscribe_swarm_events over live UDS failed: {e}"));
+        assert!(
+            pushed.len() >= 3,
+            "expected >= 3 live swarm push events from plan/work/loop, got {pushed:?}"
+        );
+        assert!(
+            pushed.windows(2).all(|w| w[0].seq < w[1].seq),
+            "expected strictly monotonic push seqs, got {pushed:?}"
+        );
+        assert!(
+            pushed.iter().any(|e| e.kind == "plan_proposal_applied"),
+            "missing plan_proposal_applied push event: {pushed:?}"
+        );
+        assert!(
+            pushed.iter().any(|e| e.kind == "work_completed"),
+            "missing work_completed push event: {pushed:?}"
+        );
+        assert!(
+            pushed.iter().any(|e| e.kind == "loop_finished"),
+            "missing loop_finished push event: {pushed:?}"
+        );
+
         let stop_out = run_srx(&["daemon", "stop", "--state-dir", &state_str, "--json"]);
         assert!(stop_out.status.success());
 

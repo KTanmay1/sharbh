@@ -644,3 +644,148 @@ fn tui_e2e_j07_thread_checkpoint_and_fresh_tui_reload() {
         "fresh TUI /checkpoints missing tui-cp-1 (saw: {list_line})"
     );
 }
+
+#[test]
+fn tui_e2e_swarm_rpcs_map_and_live_push_streaming() {
+    let h = LiveTuiHarness::start("swarm");
+    fs::write(
+        h.workspace_root.join("src/auth.rs"),
+        "pub fn verify_token() -> bool {\n    true\n}\n",
+    )
+    .unwrap_or_else(|e| panic!("write auth.rs: {e}"));
+
+    let bridge = h.bridge();
+    let ctx = h.ctx();
+    let mut app = TuiApp::new();
+
+    // 1. Live PLAN_PROPOSE (0x0133) via /hyperplan slash command.
+    let prop_env = match app.handle_slash_command(
+        "/hyperplan --epic e-tui-swarm Implement token rotation",
+        ctx.clone(),
+    ) {
+        srx_tui::SlashCommandResult::SwarmDispatch(env) => env,
+        other => panic!("expected SwarmDispatch for /hyperplan, got {other:?}"),
+    };
+    let prop_summary = bridge
+        .dispatch_swarm_into(&mut app, &prop_env)
+        .unwrap_or_else(|e| panic!("live /hyperplan failed: {e}"));
+    assert!(
+        prop_summary.contains("valid=true") || app.proposal_review.is_some(),
+        "unexpected /hyperplan summary: {prop_summary}"
+    );
+    assert!(
+        app.proposal_review.is_some(),
+        "expected staged proposal_review after live PLAN_PROPOSE"
+    );
+
+    // 2. Live PLAN_PROPOSE_APPLY (0x0137) persists plan/tasks/*.md and plan/README.md.
+    let applied = bridge
+        .apply_active_proposal(&mut app, None)
+        .unwrap_or_else(|e| panic!("live apply_active_proposal failed: {e}"));
+    match applied {
+        srx_proto::PlanProposalApplyResponse::Applied { applied_count, .. } => {
+            assert!(applied_count >= 1, "expected >= 1 applied entry");
+        }
+        other => panic!("expected Applied response, got {other:?}"),
+    }
+    assert!(
+        app.proposal_review.is_none(),
+        "proposal_review must clear after apply"
+    );
+    assert!(
+        h.workspace_root.join("plan/tasks").is_dir(),
+        "expected plan/tasks directory after PLAN_PROPOSE_APPLY"
+    );
+    assert!(
+        h.workspace_root.join("plan/README.md").is_file(),
+        "expected plan/README.md after PLAN_PROPOSE_APPLY"
+    );
+
+    // 3. Live /map query (0x0800 INDEX_RANGE_START) finds src/auth.rs.
+    let map_env = match app.handle_slash_command("/map auth", ctx.clone()) {
+        srx_tui::SlashCommandResult::SwarmDispatch(env) => env,
+        other => panic!("expected SwarmDispatch for /map, got {other:?}"),
+    };
+    let _ = bridge
+        .dispatch_swarm_into(&mut app, &map_env)
+        .unwrap_or_else(|e| panic!("live /map failed: {e}"));
+    assert!(
+        app.dag_lines.iter().any(|l| l.contains("src/auth.rs")),
+        "expected src/auth.rs in dag_lines, got {:?}",
+        app.dag_lines
+    );
+
+    // 4. Live SWARM_WORK_DISPATCH (0x0138) and SWARM_LOOP_START (0x0139).
+    let work_env = match app.handle_slash_command(
+        "/work --epic e-tui-swarm --verify true --preset balanced t-tui-work",
+        ctx.clone(),
+    ) {
+        srx_tui::SlashCommandResult::SwarmDispatch(env) => env,
+        other => panic!("expected SwarmDispatch for /work, got {other:?}"),
+    };
+    let work_summary = bridge
+        .dispatch_swarm_into(&mut app, &work_env)
+        .unwrap_or_else(|e| panic!("live /work failed: {e}"));
+    assert!(
+        work_summary.contains("work valid=true"),
+        "unexpected /work summary: {work_summary}"
+    );
+
+    let loop_env = match app
+        .handle_slash_command("/loop --verify true --preset local-airgap t-tui-loop", ctx)
+    {
+        srx_tui::SlashCommandResult::SwarmDispatch(env) => env,
+        other => panic!("expected SwarmDispatch for /loop, got {other:?}"),
+    };
+    let loop_summary = bridge
+        .dispatch_swarm_into(&mut app, &loop_env)
+        .unwrap_or_else(|e| panic!("live /loop failed: {e}"));
+    assert!(
+        loop_summary.contains("loop accepted=true") && loop_summary.contains("converged=true"),
+        "unexpected /loop summary: {loop_summary}"
+    );
+
+    // 5. Live SWARM_EVENT_SUBSCRIBE (0x013A) -> SWARM_EVENT_PUSH (0x013B) + deduplication.
+    let sub_req = srx_proto::SwarmEventSubscribeRequest {
+        run_id: None,
+        max_events: 32,
+    };
+    let first = bridge
+        .drain_swarm_events_into(&mut app, &sub_req, Duration::from_millis(300))
+        .unwrap_or_else(|e| panic!("live drain_swarm_events_into failed: {e}"));
+    assert!(
+        first >= 3 && app.swarm_events.len() >= 3,
+        "expected >= 3 live swarm push events, got first={first} len={}",
+        app.swarm_events.len()
+    );
+    assert!(
+        app.swarm_events.windows(2).all(|w| w[0].seq < w[1].seq),
+        "expected strictly increasing swarm event seqs: {:?}",
+        app.swarm_events
+    );
+    assert!(
+        app.swarm_events
+            .iter()
+            .any(|e| e.kind == "plan_proposal_applied"),
+        "missing plan_proposal_applied push event: {:?}",
+        app.swarm_events
+    );
+    assert!(
+        app.swarm_events.iter().any(|e| e.kind == "work_completed"),
+        "missing work_completed push event: {:?}",
+        app.swarm_events
+    );
+    assert!(
+        app.swarm_events.iter().any(|e| e.kind == "loop_finished"),
+        "missing loop_finished push event: {:?}",
+        app.swarm_events
+    );
+
+    let dup = bridge
+        .drain_swarm_events_into(&mut app, &sub_req, Duration::from_millis(200))
+        .unwrap_or_else(|e| panic!("duplicate drain_swarm_events_into failed: {e}"));
+    assert_eq!(dup, 0, "replayed swarm push events must deduplicate");
+
+    let frame = draw_text(&app, 120, 36);
+    assert!(!frame.trim().is_empty(), "TUI frame rendered empty");
+}

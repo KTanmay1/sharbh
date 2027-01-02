@@ -1152,3 +1152,175 @@ mod tests {
         assert_eq!(run.failed_count, 0);
     });
 }
+
+#[gpui::test]
+fn e2e_swarm_rpcs_map_and_live_push_streaming(cx: &mut TestAppContext) {
+    let h = LiveDesktopHarness::start("swarm");
+    fs::write(
+        h.workspace_root.join("src/auth.rs"),
+        "pub fn verify_session() -> bool {\n    true\n}\n",
+    )
+    .unwrap_or_else(|e| panic!("write auth.rs: {e}"));
+
+    // Mount without `start_daemon_worker(cx)` so synchronous swarm RPCs never wake
+    // GPUI's single-threaded TestScheduler from `srx-ui-bg-ipc`.
+    let (view, vcx) = cx.add_window_view(|window, cx| {
+        let handle = cx.focus_handle();
+        let mut view = SharbhDesktopView::with_workspace(
+            Some(h.state_dir.clone()),
+            Some(h.workspace_root.clone()),
+            false,
+            ThemeId::SharbhDark,
+            false,
+        );
+        let _ = view.set_chrome_posture(srx_kit::ChromePosture::Pinned);
+        view.set_focus_handle(handle.clone());
+        window.focus(&handle, cx);
+        view
+    });
+    vcx.simulate_resize(size(px(1360.0), px(860.0)));
+    vcx.run_until_parked();
+
+    // 1. Live PLAN_PROPOSE (0x0133) via /hyperplan + PLAN_PROPOSE_APPLY (0x0137).
+    view.update(vcx, |v, cx| {
+        let summary = v
+            .dispatch_swarm_slash("/hyperplan --dry-run --epic e-ui-swarm Implement desktop swarm")
+            .unwrap_or_else(|e| panic!("live desktop /hyperplan failed: {e}"));
+        assert!(
+            summary.contains("valid=true"),
+            "unexpected /hyperplan summary: {summary}"
+        );
+        assert!(
+            v.shell.proposal_review.is_some(),
+            "expected staged proposal_review"
+        );
+        v.apply_active_proposal()
+            .unwrap_or_else(|e| panic!("live desktop apply_active_proposal failed: {e}"));
+        cx.notify();
+    });
+    assert!(
+        h.workspace_root.join("plan/tasks").is_dir(),
+        "expected plan/tasks after desktop PLAN_PROPOSE_APPLY"
+    );
+    assert!(
+        h.workspace_root.join("plan/README.md").is_file(),
+        "expected plan/README.md after desktop PLAN_PROPOSE_APPLY"
+    );
+
+    // 2. Live /map (0x0800 INDEX_RANGE_START) and /hyperplan --council.
+    view.update(vcx, |v, cx| {
+        let map_summary = v
+            .dispatch_swarm_slash("/map auth")
+            .unwrap_or_else(|e| panic!("live desktop /map failed: {e}"));
+        assert!(
+            map_summary.contains("Map scanned"),
+            "unexpected /map summary: {map_summary}"
+        );
+        let map = v
+            .last_map
+            .as_ref()
+            .unwrap_or_else(|| panic!("expected last_map after /map"));
+        assert!(map.offline_capable);
+        assert!(
+            map.nodes.iter().any(|n| n.file_path == "src/auth.rs"),
+            "expected src/auth.rs in last_map nodes: {:?}",
+            map.nodes
+        );
+
+        let council_summary = v
+            .dispatch_swarm_slash("/hyperplan --dry-run --council desktop-council")
+            .unwrap_or_else(|e| panic!("live desktop /hyperplan --council failed: {e}"));
+        assert!(
+            council_summary.contains("council=true"),
+            "unexpected council summary: {council_summary}"
+        );
+        cx.notify();
+    });
+
+    // 3. Live SWARM_WORK_DISPATCH (0x0138) and SWARM_LOOP_START (0x0139).
+    view.update(vcx, |v, cx| {
+        let work_summary = v
+            .dispatch_swarm_slash(
+                "/work --epic e-ui-swarm --verify true --preset balanced t-ui-work",
+            )
+            .unwrap_or_else(|e| panic!("live desktop /work failed: {e}"));
+        assert!(
+            work_summary.contains("valid=true"),
+            "unexpected /work summary: {work_summary}"
+        );
+        let work = v
+            .last_work_dispatch
+            .as_ref()
+            .unwrap_or_else(|| panic!("expected last_work_dispatch"));
+        assert!(work.valid);
+        assert!(
+            work.task_results.first().is_some_and(|r| r.passed),
+            "expected passed work task result: {:?}",
+            work.task_results
+        );
+
+        let loop_summary = v
+            .dispatch_swarm_slash("/loop --verify true --preset local-airgap t-ui-loop")
+            .unwrap_or_else(|e| panic!("live desktop /loop failed: {e}"));
+        assert!(
+            loop_summary.contains("accepted=true"),
+            "unexpected /loop summary: {loop_summary}"
+        );
+        let lp = v
+            .last_loop_start
+            .as_ref()
+            .unwrap_or_else(|| panic!("expected last_loop_start"));
+        assert!(lp.accepted && lp.converged && lp.ticks_executed == 1);
+        cx.notify();
+    });
+
+    // 4. Live SWARM_EVENT_SUBSCRIBE (0x013A) -> SWARM_EVENT_PUSH (0x013B) + deduplication.
+    view.update(vcx, |v, cx| {
+        let first = v
+            .poll_swarm_events(32)
+            .unwrap_or_else(|e| panic!("live desktop poll_swarm_events failed: {e}"));
+        assert!(
+            first >= 3 && v.shell.swarm_events.len() >= 3,
+            "expected >= 3 live desktop swarm push events, got first={first} len={}",
+            v.shell.swarm_events.len()
+        );
+        assert!(
+            v.shell.swarm_events.windows(2).all(|w| w[0].seq < w[1].seq),
+            "expected strictly monotonic swarm push seqs: {:?}",
+            v.shell.swarm_events
+        );
+        assert!(
+            v.shell
+                .swarm_events
+                .iter()
+                .any(|e| e.kind == "plan_proposal_applied"),
+            "missing plan_proposal_applied event: {:?}",
+            v.shell.swarm_events
+        );
+        assert!(
+            v.shell
+                .swarm_events
+                .iter()
+                .any(|e| e.kind == "work_completed"),
+            "missing work_completed event: {:?}",
+            v.shell.swarm_events
+        );
+        assert!(
+            v.shell
+                .swarm_events
+                .iter()
+                .any(|e| e.kind == "loop_finished"),
+            "missing loop_finished event: {:?}",
+            v.shell.swarm_events
+        );
+
+        let dup = v
+            .poll_swarm_events(32)
+            .unwrap_or_else(|e| panic!("duplicate desktop poll_swarm_events failed: {e}"));
+        assert_eq!(
+            dup, 0,
+            "replayed desktop swarm push events must deduplicate"
+        );
+        cx.notify();
+    });
+}
