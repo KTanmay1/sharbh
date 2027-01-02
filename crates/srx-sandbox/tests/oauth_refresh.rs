@@ -569,3 +569,153 @@ async fn exclusive_refresh_rejects_unsafe_lock_dir_and_lock_file() -> TestResult
     assert!(seen.lock().unwrap_or_else(|e| e.into_inner()).is_empty());
     assert_untouched(&store)
 }
+
+#[tokio::test]
+async fn refresh_sends_rfc8707_resource_indicator_and_blocks_audience_mismatch() -> TestResult {
+    let pki = test_pki("auth.example.com")?;
+    let (addr, seen) = token_server(
+        pki.server,
+        "200 OK",
+        "",
+        r#"{"access_token":"new-access","refresh_token":"new-refresh"}"#,
+    )
+    .await?;
+    let store = seeded_store(TOKEN_URL, ACCESS_REF)?;
+    let mut req = request();
+    req.resource_uri = Some("https://mcp.example.com/v1".to_owned());
+
+    refresh_oauth_tokens(&req, ALLOW, &store, Arc::clone(&pki.client), Some(addr)).await?;
+    let sent = seen.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    assert!(
+        sent.contains("resource=https%3A%2F%2Fmcp.example.com%2Fv1"),
+        "expected RFC 8707 resource parameter in body: {sent}"
+    );
+
+    // Changing resource_uri against a pinned refresh record must fail closed.
+    let mut wrong_aud = request();
+    wrong_aud.resource_uri = Some("https://evil.example.com/v1".to_owned());
+    let mismatch = refresh_oauth_tokens(
+        &wrong_aud,
+        ALLOW,
+        &store,
+        Arc::clone(&pki.client),
+        Some(addr),
+    )
+    .await;
+    assert!(
+        matches!(mismatch, Err(OAuthRefreshError::Failed(_))),
+        "{mismatch:?}"
+    );
+
+    for bad_uri in [
+        "http://remote.example.com/v1",
+        "https://mcp.example.com/v1?x=1",
+        "https://mcp.example.com/../v1",
+    ] {
+        let mut bad_req = request();
+        bad_req.resource_uri = Some(bad_uri.to_owned());
+        let res =
+            refresh_oauth_tokens(&bad_req, ALLOW, &store, Arc::clone(&pki.client), Some(addr))
+                .await;
+        assert!(
+            matches!(res, Err(OAuthRefreshError::Failed(_))),
+            "expected failure for {bad_uri}: {res:?}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn rejected_refresh_persists_reauth_required_and_blocks_retry() -> TestResult {
+    let pki = test_pki("auth.example.com")?;
+    let (addr, _seen) = token_server(
+        pki.server,
+        "400 Bad Request",
+        "",
+        r#"{"error":"invalid_grant"}"#,
+    )
+    .await?;
+    let store = seeded_store(TOKEN_URL, ACCESS_REF)?;
+
+    let first = refresh_oauth_tokens(
+        &request(),
+        ALLOW,
+        &store,
+        Arc::clone(&pki.client),
+        Some(addr),
+    )
+    .await;
+    assert!(
+        matches!(first, Err(OAuthRefreshError::Rejected { status: 400 })),
+        "{first:?}"
+    );
+
+    // Follow-up retry must fail with Rejected { status: 401 } without dialing the server.
+    let dead_addr: SocketAddr = "127.0.0.1:1".parse()?;
+    let second = refresh_oauth_tokens(
+        &request(),
+        ALLOW,
+        &store,
+        Arc::clone(&pki.client),
+        Some(dead_addr),
+    )
+    .await;
+    assert!(
+        matches!(second, Err(OAuthRefreshError::Rejected { status: 401 })),
+        "{second:?}"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn refresh_exclusive_returns_lock_timeout_when_record_lock_held() -> TestResult {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::PermissionsExt;
+
+    let pki = test_pki("auth.example.com")?;
+    let (addr, seen) = token_server(
+        pki.server,
+        "200 OK",
+        "",
+        r#"{"access_token":"new-access","refresh_token":"new-refresh"}"#,
+    )
+    .await?;
+    let store = seeded_store(TOKEN_URL, ACCESS_REF)?;
+    let locks = scratch_lock_dir("lock-timeout")?;
+    let _ = std::fs::remove_dir_all(&locks);
+    std::fs::create_dir_all(&locks)?;
+    std::fs::set_permissions(&locks, std::fs::Permissions::from_mode(0o700))?;
+
+    let lock_hash: String = Sha256::digest(REFRESH_REF.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let lock_file = locks.join(format!("oauth-{lock_hash}.lock"));
+    let holder = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_file)?;
+    std::fs::set_permissions(&lock_file, std::fs::Permissions::from_mode(0o600))?;
+    holder.try_lock()?;
+
+    let res = refresh_oauth_tokens_exclusive(
+        &locks,
+        &request(),
+        ALLOW,
+        &store,
+        Arc::clone(&pki.client),
+        Some(addr),
+    )
+    .await;
+    drop(holder);
+    let _ = std::fs::remove_dir_all(&locks);
+
+    assert!(
+        matches!(res, Err(OAuthRefreshError::LockTimeout)),
+        "{res:?}"
+    );
+    assert!(seen.lock().unwrap_or_else(|e| e.into_inner()).is_empty());
+    Ok(())
+}

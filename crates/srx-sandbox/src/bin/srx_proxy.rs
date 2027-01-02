@@ -1275,33 +1275,44 @@ struct HmacVerifyReq {
 /// Pure RFC 2104 HMAC-SHA256 using `sha2::Sha256` (zero secret bytes logged or returned).
 fn hmac_sha256_bytes(key: &[u8], msg: &[u8]) -> [u8; 32] {
     use sha2::{Digest, Sha256};
-    let mut k = [0u8; 64];
+    let mut k = Zeroizing::new([0u8; 64]);
     if key.len() > 64 {
         let digest = Sha256::digest(key);
         k[..32].copy_from_slice(&digest);
     } else {
         k[..key.len()].copy_from_slice(key);
     }
-    let mut ipad = [0x36u8; 64];
-    let mut opad = [0x5cu8; 64];
+    let mut ipad = Zeroizing::new([0x36u8; 64]);
+    let mut opad = Zeroizing::new([0x5cu8; 64]);
     for i in 0..64 {
         ipad[i] ^= k[i];
         opad[i] ^= k[i];
     }
     let mut inner = Sha256::new();
-    inner.update(ipad);
+    inner.update(*ipad);
     inner.update(msg);
     let inner_hash = inner.finalize();
     let mut outer = Sha256::new();
-    outer.update(opad);
+    outer.update(*opad);
     outer.update(inner_hash);
     outer.finalize().into()
 }
 
 fn verify_hmac_with_store<S: KeychainStore>(raw_req: &[u8], store: &S) -> Result<bool, String> {
     use subtle::ConstantTimeEq;
+    let _ = srx_policy::parse_json_no_duplicate_keys(raw_req, 8)
+        .map_err(|_| "invalid HMAC verify request".to_owned())?;
     let req: HmacVerifyReq =
         serde_json::from_slice(raw_req).map_err(|_| "invalid HMAC verify request".to_owned())?;
+    if req.nonce.is_empty()
+        || req.nonce.len() > 128
+        || req
+            .nonce
+            .chars()
+            .any(|c| c.is_control() || srx_proto::is_invisible_or_control(c))
+    {
+        return Err("invalid nonce".to_owned());
+    }
     let kref = KeychainRef::parse(&req.key_ref).map_err(|_| "invalid key_ref".to_owned())?;
     let secret = store
         .read_secret(&kref)
@@ -1747,5 +1758,89 @@ mod tests {
         assert!(super::validate_oci_dest_path(via_sym_str).is_err());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hmac_verify_stdin_verifies_valid_rejects_tampered_duplicate_and_extra_flags()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use srx_sandbox_sys::{InMemoryKeychainStore, KeychainRef, KeychainStore};
+
+        assert!(matches!(
+            parse_proxy_args(&["--hmac-verify-stdin".to_owned()]),
+            Ok(ProxyMode::HmacVerify)
+        ));
+        assert!(
+            parse_proxy_args(&[
+                "--hmac-verify-stdin".to_owned(),
+                "--pqc-strict-tls".to_owned()
+            ])
+            .is_err()
+        );
+
+        let store = InMemoryKeychainStore::new();
+        let kref = KeychainRef::parse("keychain://sharbh/wh-secret")?;
+        store.write_secret(&kref, "whsec_proxy_hmac_test")?;
+
+        let body = b"{\"ok\":true}";
+        let body_b64 = srx_policy::encode_base64(body)
+            .replace('+', "-")
+            .replace('/', "_")
+            .trim_end_matches('=')
+            .to_owned();
+        let mut msg = b"1760000000.nonce-1.".to_vec();
+        msg.extend_from_slice(body);
+        let sig = super::hmac_sha256_bytes(b"whsec_proxy_hmac_test", &msg);
+        let sig_hex: String = sig.iter().map(|b| format!("{b:02x}")).collect();
+
+        let valid_req = serde_json::json!({
+            "key_ref": "keychain://sharbh/wh-secret",
+            "timestamp": 1_760_000_000i64,
+            "nonce": "nonce-1",
+            "signature_hex": sig_hex,
+            "body_b64": body_b64,
+        });
+        assert_eq!(
+            super::verify_hmac_with_store(&serde_json::to_vec(&valid_req)?, &store),
+            Ok(true)
+        );
+
+        let mut bad_sig_bytes = sig;
+        bad_sig_bytes[0] ^= 0x01;
+        let bad_sig_hex: String = bad_sig_bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let mut bad_sig_req = valid_req.clone();
+        bad_sig_req["signature_hex"] = serde_json::Value::String(bad_sig_hex);
+        assert_eq!(
+            super::verify_hmac_with_store(&serde_json::to_vec(&bad_sig_req)?, &store),
+            Ok(false)
+        );
+
+        let tampered_body_b64 = srx_policy::encode_base64(b"{\"ok\":false}")
+            .replace('+', "-")
+            .replace('/', "_")
+            .trim_end_matches('=')
+            .to_owned();
+        let mut bad_body_req = valid_req;
+        bad_body_req["body_b64"] = serde_json::Value::String(tampered_body_b64);
+        assert_eq!(
+            super::verify_hmac_with_store(&serde_json::to_vec(&bad_body_req)?, &store),
+            Ok(false)
+        );
+
+        let dup_json = format!(
+            "{{\"key_ref\":\"keychain://sharbh/wh-secret\",\"key_ref\":\"keychain://sharbh/wh-secret\",\"timestamp\":1760000000,\"nonce\":\"nonce-1\",\"signature_hex\":\"{sig_hex}\",\"body_b64\":\"{body_b64}\"}}"
+        );
+        assert!(super::verify_hmac_with_store(dup_json.as_bytes(), &store).is_err());
+
+        let bad_nonce_json = serde_json::json!({
+            "key_ref": "keychain://sharbh/wh-secret",
+            "timestamp": 1_760_000_000i64,
+            "nonce": "bad\x1bnonce",
+            "signature_hex": sig_hex,
+            "body_b64": body_b64,
+        });
+        assert!(
+            super::verify_hmac_with_store(&serde_json::to_vec(&bad_nonce_json)?, &store).is_err()
+        );
+        Ok(())
     }
 }

@@ -401,6 +401,29 @@ pub async fn refresh_oauth_tokens_exclusive(
     .await
 }
 
+fn validate_resource_uri(uri: &str) -> Result<(), OAuthRefreshError> {
+    let bad = || Failed("resource_uri must be a valid https or loopback URI");
+    if uri.is_empty()
+        || uri.len() > 512
+        || !uri.bytes().all(|b| b.is_ascii_graphic())
+        || uri.contains(['?', '#', '\\', '@'])
+        || uri.contains("..")
+    {
+        return Err(bad());
+    }
+    if uri.starts_with("https://") {
+        return Ok(());
+    }
+    for prefix in ["http://127.0.0.1", "http://[::1]", "http://localhost"] {
+        if let Some(rest) = uri.strip_prefix(prefix)
+            && (rest.is_empty() || rest.starts_with('/') || rest.starts_with(':'))
+        {
+            return Ok(());
+        }
+    }
+    Err(bad())
+}
+
 /// Refreshes the tokens named by `request` and stores the rotated values in `store`.
 ///
 /// `tls_override_addr` dials a fixed address for tests; certificate checks still apply.
@@ -435,12 +458,37 @@ pub async fn refresh_oauth_tokens(
         return Err(Failed("refresh record is incomplete"));
     }
 
+    if let Some(ref req_res) = request.resource_uri {
+        validate_resource_uri(req_res)?;
+    }
+    if let Some(ref rec_res) = record.resource_uri {
+        validate_resource_uri(rec_res)?;
+    }
+    if let (Some(existing), Some(incoming)) = (
+        record.resource_uri.as_deref(),
+        request.resource_uri.as_deref(),
+    ) && existing != incoming
+    {
+        return Err(Failed("resource_uri does not match pinned refresh record"));
+    }
+    let effective_resource = request
+        .resource_uri
+        .as_deref()
+        .or(record.resource_uri.as_deref());
+
     if record.state == RefreshState::ReauthRequired {
         return Err(OAuthRefreshError::Rejected { status: 401 });
     }
     let grant_result = tokio::time::timeout(
         HTTP_GRANT_TIMEOUT,
-        post_grant(request, &endpoint, &record, tls_config, tls_override_addr),
+        post_grant(
+            request,
+            &endpoint,
+            &record,
+            effective_resource,
+            tls_config,
+            tls_override_addr,
+        ),
     )
     .await
     .map_err(|_| Failed("token endpoint timed out"))?;
@@ -491,6 +539,7 @@ async fn post_grant(
     request: &OAuthRefreshRequest,
     endpoint: &TokenEndpoint,
     record: &RefreshRecord,
+    effective_resource: Option<&str>,
     tls_config: Arc<rustls::ClientConfig>,
     tls_override_addr: Option<SocketAddr>,
 ) -> Result<TokenResponse, OAuthRefreshError> {
@@ -517,12 +566,18 @@ async fn post_grant(
     });
 
     let mut form = Zeroizing::new(Vec::with_capacity(
-        64 + record.refresh_token.len() * 3 + record.client_id.len() * 3,
+        64 + record.refresh_token.len() * 3
+            + record.client_id.len() * 3
+            + effective_resource.map_or(0, |r| 10 + r.len() * 3),
     ));
     form.extend_from_slice(b"grant_type=refresh_token&refresh_token=");
     form_encode_into(&mut form, &record.refresh_token);
     form.extend_from_slice(b"&client_id=");
     form_encode_into(&mut form, &record.client_id);
+    if let Some(res_uri) = effective_resource {
+        form.extend_from_slice(b"&resource=");
+        form_encode_into(&mut form, res_uri);
+    }
     let host = if endpoint.port == 443 {
         endpoint.host.clone()
     } else {
